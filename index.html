@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://openlibrary.org https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Book Organizer</title>
   <meta name="description" content="Catalog, search and organize your personal book collection." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📚</text></svg>" />
@@ -120,6 +121,7 @@
         <div id="file-row" class="file-row" hidden>
           <span class="badge format" id="file-format"></span>
           <code id="file-path"></code>
+          <button type="button" id="btn-show-file" class="btn" hidden>Show in folder</button>
           <button type="button" id="btn-open-file" class="btn">Open file</button>
         </div>
 

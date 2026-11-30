@@ -2,6 +2,27 @@
 
 A lightweight web app for cataloging your personal book collection, both printed books and the ebook files on your computer. It has no build step and no dependencies: open `index.html` in a browser and start adding books.
 
+## Install on Windows
+
+1. Download **`Book-Organizer-Setup-<version>.exe`**. You can also rebuild it yourself: every push runs the
+   **Build Windows app** workflow under the repository's *Actions* tab, and the files are attached there as
+   `Book-Organizer-Windows`.
+2. Double-click it. The installer is not code-signed, so Windows SmartScreen may show
+   *"Windows protected your PC"*. Click **More info → Run anyway**.
+3. Follow the setup steps. It installs for your user account only (no administrator rights needed) and adds
+   Start menu and desktop shortcuts. It appears in *Settings → Apps*, where you can uninstall it.
+
+Prefer not to install anything? Use **`Book-Organizer-Portable-<version>.exe`** instead: it runs directly
+from wherever you put it (e.g. a USB stick).
+
+The desktop app works the same as the web version, with some extras:
+- choose **several folders at once** in the folder dialog,
+- **Open file** opens the book in your usual ebook reader or PDF viewer, and **Show in folder** opens File Explorer at the file,
+- folder access is remembered, so **⟳ rescan** and **Open file** keep working after restarts.
+
+Your library is stored in `%APPDATA%\Book Organizer` (*Help → Data folder*). It is kept when you uninstall or
+upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for backups.
+
 ## Features
 
 ### Ebook folders from your computer
@@ -27,11 +48,29 @@ A lightweight web app for cataloging your personal book collection, both printed
 
 ## Running
 
-Open `index.html` directly, or serve the folder:
+**In a browser:** open `index.html` directly, or serve the folder:
 
 ```bash
 npm start   # serves on http://localhost:8080
 ```
+
+**As a desktop app (development):**
+
+```bash
+npm install
+npm run app
+```
+
+**Building the Windows installer:**
+
+```bash
+npm run dist:win
+```
+
+This writes `dist/Book-Organizer-Setup-<version>.exe` and `dist/Book-Organizer-Portable-<version>.exe`. It needs
+[NSIS](https://nsis.sourceforge.io) (`makensis`) on your PATH: it's preinstalled on GitHub's Windows runners,
+and on Linux you can install it with `apt install nsis`.
+To publish a release with the installer attached, push a version tag such as `v1.0.0`.
 
 ## Data & privacy
 
@@ -47,6 +86,9 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `scanner.js` | Ebook handling with no DOM code: file-name parsing, EPUB/PDF metadata, genre classification, online matching |
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
 | `test/` | Unit tests for `lib.js` and `scanner.js` |
+| `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files |
+| `build/` | App icon and the NSIS installer script |
+| `scripts/make-installer.js` | Builds the Setup .exe from the packaged app |
 
 ```bash
 npm test

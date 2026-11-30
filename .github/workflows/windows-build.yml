@@ -1,0 +1,56 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed only to attach the installer to a release on version tags
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Install NSIS if missing
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Build installer and portable exe
+        run: npm run dist:win
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Book-Organizer-Windows
+          path: |
+            dist/Book-Organizer-Setup-*.exe
+            dist/Book-Organizer-Portable-*.exe
+          if-no-files-found: error
+
+      - name: Attach to GitHub release (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Book Organizer $GITHUB_REF_NAME" --notes "Windows installer and portable app."
+          gh release upload "$GITHUB_REF_NAME" dist/Book-Organizer-Setup-*.exe dist/Book-Organizer-Portable-*.exe --clobber

@@ -3,6 +3,8 @@
   "use strict";
   const L = window.BookLib;
   const S = window.BookScanner;
+  // Present when running as the installed desktop app (see electron/preload.js).
+  const desktop = window.desktop || null;
   const STORAGE_KEY = "book-organizer:v1";
   const PREFS_KEY = "book-organizer:prefs";
 
@@ -66,7 +68,7 @@
       ${b.format ? `<span class="fmt">${esc(b.format.toUpperCase())}</span>` : ""}
       <div class="c-title">${esc(b.title)}</div>
       <div class="c-author">${esc(b.author)}</div>
-      ${img ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ""}
+      ${img ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover />` : ""}
     </div>`;
   }
 
@@ -238,6 +240,7 @@
       $("#file-format").textContent = (book.format || "file").toUpperCase();
       $("#file-path").textContent = book.filePath;
       $("#file-path").title = book.filePath;
+      $("#btn-show-file").hidden = !desktopLocation(book);
     }
     form.elements.title.classList.remove("invalid");
     const b = book || {};
@@ -404,6 +407,13 @@
       }
       if (!res.ok) throw new Error("HTTP " + res.status);
       return await res.json();
+    } catch (err) {
+      // Network hiccups (and rate-limit pages without CORS headers) surface as TypeError: retry.
+      if (err instanceof TypeError && attempt < 2) {
+        await sleep(1500 * (attempt + 1));
+        return fetchJson(url, attempt + 1);
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -445,7 +455,31 @@
   // ---------- Folder sources & walking ----------
   // A "source" is one folder to scan: a directory handle (Chrome/Edge picker or drop),
   // a dropped directory entry (other browsers) or a flat list of files from <input webkitdirectory>.
+  /** A File-like object that reads byte ranges from disk through the desktop bridge. */
+  class DesktopFile {
+    constructor(root, relPath, size, start = 0, end = size) {
+      Object.assign(this, { root, relPath, fullSize: size, start, end });
+      this.name = relPath.split("/").pop();
+      this.size = end - start;
+    }
+    slice(a = 0, b = this.size) {
+      const clamp = (v) => Math.max(0, Math.min(this.size, v < 0 ? this.size + v : v));
+      return new DesktopFile(this.root, this.relPath, this.fullSize, this.start + clamp(a), this.start + Math.max(clamp(a), clamp(b)));
+    }
+    async arrayBuffer() {
+      const u8 = await desktop.readRange(this.root, this.relPath, this.start, this.end);
+      return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    }
+  }
+  const baseName = (p) => String(p).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p);
+
   function pickFolder() {
+    if (desktop) {
+      desktop.pickFolders()
+        .then((paths) => { if (paths.length) enqueueImport(paths.map((p) => ({ kind: "desktop", root: p, name: baseName(p) }))); })
+        .catch((err) => toast("Couldn't open the folder picker: " + err.message));
+      return;
+    }
     if (window.showDirectoryPicker) {
       window.showDirectoryPicker({ id: "book-folders", mode: "read" })
         .then((handle) => enqueueImport([{ kind: "handle", handle, name: handle.name }]))
@@ -492,17 +526,31 @@
     }
   }
   async function* walkSource(src) {
+    if (src.kind === "desktop") {
+      for (const f of await desktop.scanFolder(src.root)) {
+        yield { relPath: f.relPath, getFile: async () => new DesktopFile(src.root, f.relPath, f.size) };
+      }
+      return;
+    }
     if (src.kind === "handle") yield* walkHandle(src.handle, "");
     else if (src.kind === "entry") yield* walkEntry(src.entry, "");
     else for (const f of src.files) yield { relPath: f.relPath, getFile: async () => f.file };
   }
 
-  async function folderFor(name, handle) {
-    let folder = folders.find((f) => f.name === name);
+  const samePath = (a, b) => a && b && (desktop && desktop.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+  async function folderFor(name, handle, rootPath) {
+    let folder = rootPath
+      ? folders.find((f) => samePath(f.path, rootPath)) || folders.find((f) => f.name === name && !f.path)
+      : folders.find((f) => f.name === name);
     if (!folder) {
-      folder = { id: L.uid(), name, addedAt: new Date().toISOString(), persistent: false };
+      // Two different folders called e.g. "Books" get distinct names so their files never collide.
+      let unique = name, n = 2;
+      while (folders.some((f) => f.name === unique)) unique = `${name} (${n++})`;
+      folder = { id: L.uid(), name: unique, addedAt: new Date().toISOString(), persistent: false };
       folders.push(folder);
     }
+    if (rootPath) { folder.path = rootPath; folder.persistent = true; }
     if (handle) {
       try { await handleSet(folder.id, handle); folder.persistent = true; } catch { /* storage unavailable */ }
     }
@@ -538,7 +586,7 @@
     const knownPaths = new Set(books.filter((b) => b.filePath).map((b) => b.filePath));
     for (const src of sources) {
       if (job.cancelled) break;
-      const folder = await folderFor(src.name, src.kind === "handle" ? src.handle : null);
+      const folder = await folderFor(src.name, src.kind === "handle" ? src.handle : null, src.kind === "desktop" ? src.root : null);
       showProgress(`Scanning “${folder.name}”…`, null);
       for await (const item of walkSource(src)) {
         if (job.cancelled) break;
@@ -712,6 +760,10 @@
   }
 
   async function rescanFolder(folder) {
+    if (desktop && folder.path) {
+      enqueueImport([{ kind: "desktop", root: folder.path, name: folder.name }]);
+      return;
+    }
     const handle = await handleGet(folder.id);
     if (handle && (await ensurePermission(handle))) {
       enqueueImport([{ kind: "handle", handle, name: folder.name }]);
@@ -733,11 +785,28 @@
       label: "Undo",
       run: () => { books = backupBooks; folders = backupFolders; save(); render(); },
     });
-    setTimeout(() => { if (!folders.some((f) => f.id === folder.id)) handleDel(folder.id); }, 7000);
+    setTimeout(() => {
+      if (folders.some((f) => f.id === folder.id)) return; // undone
+      handleDel(folder.id);
+      if (desktop && folder.path) desktop.forgetFolder(folder.path);
+    }, 7000);
   }
 
   // ---------- Opening files ----------
+  function desktopLocation(book) {
+    const folder = desktop && folders.find((f) => f.id === book.folderId);
+    if (!folder || !folder.path || !book.filePath.startsWith(folder.name + "/")) return null;
+    return { root: folder.path, relPath: book.filePath.slice(folder.name.length + 1) };
+  }
+
   async function openBookFile(book) {
+    const loc = desktopLocation(book);
+    if (loc) {
+      // Opens in the default app for the file type (your ebook reader / PDF viewer).
+      const err = await desktop.openFile(loc.root, loc.relPath);
+      if (err) toast("Couldn't open the file: " + err);
+      return;
+    }
     // Open the tab right away (inside the click) so pop-up blockers allow it.
     const win = book.format === "pdf" ? window.open("", "_blank") : null;
     let file = sessionFiles.get(book.filePath);
@@ -789,7 +858,7 @@
         ? `<p class="msg">Pick the matching book to use its title, author and cover:</p>` +
           candidateResults.map((c, i) => `
             <button type="button" class="candidate" data-cand="${i}">
-              <div class="thumb" style="--hue:${hueFor(c.title)}"><span>${esc(c.title)}</span>${c.cover ? `<img src="${esc(c.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ""}</div>
+              <div class="thumb" style="--hue:${hueFor(c.title)}"><span>${esc(c.title)}</span>${c.cover ? `<img src="${esc(c.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover />` : ""}</div>
               <strong>${esc(c.title)}</strong>
               <span>${esc(c.author || "Unknown author")}</span>
               <span>${esc([c.year, c.source === "googlebooks" ? "Google Books" : "Open Library"].filter(Boolean).join(" · "))}</span>
@@ -841,6 +910,21 @@
       const entries = items.map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null));
       const files = items.map((i) => i.getAsFile());
       const sources = [], loose = [];
+      if (desktop) {
+        const paths = files.map((f) => (f ? desktop.pathForFile(f) : ""));
+        const info = await desktop.pathInfo(paths.filter(Boolean));
+        for (const dir of info.filter((x) => x.isDir)) sources.push({ kind: "desktop", root: dir.path, name: dir.name });
+        for (const f of files) {
+          if (f && !info.some((x) => x.isDir && x.path === desktop.pathForFile(f))) {
+            if (S.isEbookFile(f.name)) loose.push({ file: f, relPath: f.name });
+            else if (/\.(json|csv)$/i.test(f.name)) importFile(f);
+          }
+        }
+        if (loose.length) sources.push({ kind: "files", name: "Added files", files: loose });
+        if (sources.length) enqueueImport(sources);
+        else if (!files.some((f) => f && /\.(json|csv)$/i.test(f.name))) toast("No folders or ebook files found in what you dropped.");
+        return;
+      }
       for (let k = 0; k < items.length; k++) {
         const h = await handles[k];
         if (h && h.kind === "directory") { sources.push({ kind: "handle", handle: h, name: h.name }); continue; }
@@ -942,6 +1026,11 @@
       const c = e.target.closest("[data-cand]");
       if (c) applyCandidate(candidateResults[Number(c.dataset.cand)]);
     });
+    $("#btn-show-file").addEventListener("click", async () => {
+      const b = books.find((x) => x.id === editingId);
+      const loc = b && desktopLocation(b);
+      if (loc) { const err = await desktop.showInFolder(loc.root, loc.relPath); if (err) toast(err); }
+    });
     $("#btn-open-file").addEventListener("click", () => {
       const b = books.find((x) => x.id === editingId);
       if (b) openBookFile(b);
@@ -964,6 +1053,12 @@
     // Keep multiple tabs in sync.
     window.addEventListener("storage", (e) => { if (e.key === STORAGE_KEY) { books = load(); folders = loadFolders(); render(); } });
   }
+
+  // Remove cover images that fail to load so the generated cover shows instead.
+  document.addEventListener("error", (e) => {
+    if (e.target instanceof HTMLImageElement && e.target.hasAttribute("data-cover")) e.target.remove();
+  }, true);
+  if (desktop) document.documentElement.classList.add("is-desktop");
 
   bind();
   render();
