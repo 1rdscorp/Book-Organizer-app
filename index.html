@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://openlibrary.org https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: blob:; frame-src 'self' about: blob:; connect-src 'self' https://openlibrary.org https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Book Organizer</title>
   <meta name="description" content="Catalog, search and organize your personal book collection." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📚</text></svg>" />
@@ -24,6 +24,8 @@
           <button type="button" data-action="export-json" role="menuitem">Export JSON</button>
           <button type="button" data-action="export-csv" role="menuitem">Export CSV</button>
           <button type="button" data-action="import" role="menuitem">Import JSON / CSV…</button>
+          <button type="button" data-action="refresh-files" role="menuitem">Read titles &amp; covers from book files</button>
+          <button type="button" data-action="settings" role="menuitem">Settings…</button>
           <hr />
           <button type="button" data-action="sample" role="menuitem">Load sample books</button>
           <button type="button" data-action="clear" role="menuitem" class="danger">Delete all books…</button>
@@ -121,6 +123,7 @@
         <div id="file-row" class="file-row" hidden>
           <span class="badge format" id="file-format"></span>
           <code id="file-path"></code>
+          <button type="button" id="btn-read" class="btn primary" hidden>📖 Read</button>
           <button type="button" id="btn-show-file" class="btn" hidden>Show in folder</button>
           <button type="button" id="btn-open-file" class="btn">Open file</button>
         </div>
@@ -176,10 +179,93 @@
     <div>📁 Drop folders or ebook files to add them</div>
   </div>
 
+  <!-- Built-in book reader -->
+  <div id="reader" class="reader" hidden role="dialog" aria-modal="true" aria-label="Book reader">
+    <header class="reader-bar">
+      <button type="button" id="reader-close" class="btn" title="Back to library (Esc)">← Library</button>
+      <div class="reader-title"><strong id="reader-book-title"></strong><span id="reader-book-author"></span></div>
+      <select id="reader-toc" aria-label="Table of contents"></select>
+      <div class="reader-nav">
+        <button type="button" id="reader-prev" class="btn icon" title="Previous (←)" aria-label="Previous">‹</button>
+        <span id="reader-pos" class="reader-pos" aria-live="polite"></span>
+        <button type="button" id="reader-next" class="btn icon" title="Next (→)" aria-label="Next">›</button>
+      </div>
+      <div class="reader-tools">
+        <button type="button" id="reader-smaller" class="btn icon" title="Smaller (Ctrl −)" aria-label="Smaller text or zoom out">A−</button>
+        <button type="button" id="reader-larger" class="btn icon" title="Larger (Ctrl +)" aria-label="Larger text or zoom in">A+</button>
+        <button type="button" id="reader-theme" class="btn icon" aria-label="Change reading theme">Theme</button>
+      </div>
+    </header>
+    <div id="reader-body" class="reader-body"></div>
+  </div>
+
+  <!-- Settings -->
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <form id="settings-form" method="dialog">
+      <header class="dialog-head">
+        <h2 id="settings-title">Settings</h2>
+        <button type="button" class="btn icon" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dialog-body settings-body">
+        <fieldset>
+          <legend>Appearance</legend>
+          <label>Theme
+            <select name="theme">
+              <option value="system">Same as Windows</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>Titles &amp; covers</legend>
+          <label class="check"><input type="checkbox" name="preferFileData" />
+            <span><strong>Use the title and cover from the book file</strong><br />
+            <small>EPUB, PDF, Kindle (MOBI/AZW3), FB2 and CBZ files carry their own title and cover. Internet results only fill in what's missing.</small></span></label>
+          <label class="check"><input type="checkbox" name="autoLookup" />
+            <span><strong>Look up missing details online</strong><br />
+            <small>Year, genre, ISBN — and a cover when the file has none — from Open Library / Google Books. Only titles and authors are sent.</small></span></label>
+          <button type="button" class="btn" data-settings-action="refresh-files">Read titles &amp; covers from book files now</button>
+        </fieldset>
+        <fieldset>
+          <legend>Opening books</legend>
+          <label>When I open a book
+            <select name="openWith">
+              <option value="reader">Read it in Book Organizer (EPUB, PDF, FB2, CBZ)</option>
+              <option value="system">Open it in my default ebook app</option>
+            </select>
+          </label>
+          <div class="settings-row">
+            <label>Reading theme
+              <select name="readerTheme"><option value="light">Light</option><option value="sepia">Sepia</option><option value="dark">Dark</option></select>
+            </label>
+            <label>Font
+              <select name="readerFont"><option value="serif">Serif (book style)</option><option value="sans">Sans-serif</option></select>
+            </label>
+            <label>Text size
+              <select name="readerFontSize">
+                <option value="90">Small</option><option value="110">Medium</option><option value="130">Large</option><option value="160">Extra large</option>
+              </select>
+            </label>
+          </div>
+        </fieldset>
+        <fieldset class="desktop-only">
+          <legend>Library data</legend>
+          <button type="button" class="btn" data-settings-action="data-folder">Open data folder</button>
+        </fieldset>
+      </div>
+      <footer class="dialog-foot">
+        <span class="spacer"></span>
+        <button type="submit" class="btn primary">Done</button>
+      </footer>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="lib.js"></script>
   <script src="scanner.js"></script>
+  <script src="reader.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

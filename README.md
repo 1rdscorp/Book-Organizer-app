@@ -16,6 +16,7 @@ Prefer not to install anything? Use **`Book-Organizer-Portable-<version>.exe`** 
 from wherever you put it (e.g. a USB stick).
 
 The desktop app works the same as the web version, with some extras:
+- a menu bar with **File**, **Edit**, **View**, **Settings** and **Help** (e.g. *File → Add Folders…* `Ctrl+O`, *Edit → Find Books…* `Ctrl+F`, *Settings → Preferences…* `Ctrl+,`),
 - choose **several folders at once** in the folder dialog,
 - **Open file** opens the book in your usual ebook reader or PDF viewer, and **Show in folder** opens File Explorer at the file,
 - folder access is remembered, so **⟳ rescan** and **Open file** keep working after restarts.
@@ -33,6 +34,29 @@ upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for
 - **Folders panel**: filter by folder, **⟳ rescan** a folder to pick up new files (already-imported files are skipped), or remove a folder's books from the library. Files on disk are never moved, renamed or deleted.
 - **Open file**: open a book's file straight from its edit dialog. In Chrome and Edge this keeps working after a reload, because the browser remembers folder access. In other browsers it works until the page is reloaded, after which you re-add the folder.
 - If you already cataloged a printed copy of a book, its ebook is attached to that entry instead of creating a duplicate.
+
+### Built-in reader
+- Read **EPUB, PDF, FB2 and CBZ** books inside the app. Click **📖 Read** on a book's cover, or in its details.
+- The table of contents comes from the book (PDF bookmarks for PDFs), and links inside the book work.
+- Light, sepia and dark reading themes, adjustable text size (or zoom for PDFs and comics), and a serif or sans-serif font.
+- Your place is remembered for every book ("Continue reading · 67%").
+- Keys: `←`/`→` for the previous/next section or page, `Ctrl +`/`Ctrl −` for text size, and `Esc` to go back to the library.
+- Books are shown in an isolated frame where scripts can't run. Other formats (MOBI, AZW3, DjVu, CBR…) open in your default ebook app.
+- **Settings → Open books in** can switch to always using your default app instead.
+
+### Titles & covers from the book itself
+- The title, author, ISBN and **cover picture** are read from inside the file:
+  - **EPUB:** the cover declared in the book.
+  - **PDF:** the first page becomes the cover, and the title comes from the document info.
+  - **Kindle MOBI/AZW/AZW3:** the book's own header and cover. This works even for DRM-protected books.
+  - **FB2:** the cover page.
+  - **CBZ:** the first page and ComicInfo.
+- With **Settings → Use the title and cover from the book file** (on by default), the file's own title and cover always win. The internet only fills in what's missing: year, genre, ISBN, and a cover for files without one.
+- **File → Read Titles & Covers from Book Files** re-reads every file. Use it for books that were imported before this feature existed.
+- Cover thumbnails are stored locally (IndexedDB), not in your library file.
+
+### Settings
+Theme (same as Windows / light / dark), title & cover source, online lookups, how books open, and reading theme, font and text size. Open it from **Settings → Preferences…** in the desktop app, or **⋯ → Settings…** in the browser.
 
 ### Catalog
 
@@ -83,7 +107,9 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `index.html` | Markup and the add/edit dialog |
 | `styles.css` | Styling, including dark mode and responsive layout |
 | `lib.js` | Pure logic with no DOM code: validation, search/filter/sort/group, stats, CSV, merge |
-| `scanner.js` | Ebook handling with no DOM code: file-name parsing, EPUB/PDF metadata, genre classification, online matching |
+| `scanner.js` | Ebook handling with no DOM code: file-name parsing, EPUB/PDF/MOBI/FB2/CBZ metadata and covers, genre classification, online matching |
+| `reader.js` | Built-in reader (EPUB, PDF, FB2, CBZ) and PDF cover rendering |
+| `vendor/pdfjs/` | PDF.js, bundled into plain scripts by `npm run vendor:pdfjs` so it works from `file://` |
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
 | `test/` | Unit tests for `lib.js` and `scanner.js` |
 | `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files |

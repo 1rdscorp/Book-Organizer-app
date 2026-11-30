@@ -1,7 +1,7 @@
 // Electron main process: hosts the web app in a desktop window and gives it
 // read-only access to the ebook folders the user chooses.
 "use strict";
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const Scanner = require("../scanner.js");
@@ -117,6 +117,29 @@ function registerIpc() {
     try { shell.showItemInFolder(resolveInside(root, relPath)); return ""; } catch (err) { return err.message; }
   });
 
+  ipcMain.handle("file-size", async (_e, root, relPath) => {
+    try { return (await fs.stat(resolveInside(root, relPath))).size; } catch { return null; }
+  });
+
+  ipcMain.handle("open-data-folder", () => shell.openPath(app.getPath("userData")));
+
+  // The page reports its settings so menu checkmarks match; menu clicks are sent back as commands.
+  ipcMain.on("menu-state", (_e, state) => {
+    if (!state || typeof state !== "object") return;
+    const pick = (v, allowed, fallback) => (allowed.includes(v) ? v : fallback);
+    menuState = {
+      view: pick(state.view, ["grid", "list"], "grid"),
+      group: pick(state.group, GROUPS.map((g) => g[0]), "none"),
+      sort: pick(state.sort, SORTS.map((g) => g[0]), "added"),
+      theme: pick(state.theme, ["system", "light", "dark"], "system"),
+      openWith: pick(state.openWith, ["reader", "system"], "reader"),
+      autoLookup: !!state.autoLookup,
+      preferFileData: !!state.preferFileData,
+    };
+    nativeTheme.themeSource = menuState.theme;
+    buildMenu();
+  });
+
   ipcMain.handle("forget-folder", async (_e, root) => {
     if (typeof root === "string") { allowedRoots.delete(keyOf(root)); await saveRoots(); }
   });
@@ -132,7 +155,7 @@ function createWindow() {
     title: "Book Organizer",
     backgroundColor: "#f6f3ee",
     icon: path.join(ROOT, "build", "icon.png"),
-    autoHideMenuBar: true,
+    autoHideMenuBar: false,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -157,16 +180,108 @@ function createWindow() {
   return win;
 }
 
+// ---------- Menu bar ----------
+const GROUPS = [["none", "None"], ["genre", "Genre"], ["author", "Author"], ["folder", "Folder"], ["format", "File type"], ["status", "Status"], ["shelf", "Shelf"], ["decade", "Decade"]];
+const SORTS = [["added", "Recently added"], ["title", "Title"], ["author", "Author (last name)"], ["year", "Year (newest)"], ["rating", "Rating"], ["pages", "Pages"]];
+let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true };
+
+function send(cmd, value) {
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+  if (win) win.webContents.send("menu", { cmd, value });
+}
+
 function buildMenu() {
+  const radio = (list, key, cmd) => list.map(([value, label]) => ({
+    label, type: "radio", checked: menuState[key] === value, click: () => send(cmd, value),
+  }));
   const template = [
-    { label: "File", submenu: [{ role: IS_WIN ? "quit" : "close" }] },
-    { label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
-    { label: "View", submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }] },
     {
-      label: "Help",
+      label: "&File",
       submenu: [
-        { label: "Data folder", click: () => shell.openPath(app.getPath("userData")) },
-        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog your books and ebook folders.\nBook data from Open Library and Google Books." }) },
+        { label: "Add Folders…", accelerator: "CmdOrCtrl+O", click: () => send("add-folders") },
+        { label: "Add Book…", accelerator: "CmdOrCtrl+N", click: () => send("add-book") },
+        { type: "separator" },
+        { label: "Import Library (JSON / CSV)…", accelerator: "CmdOrCtrl+I", click: () => send("import") },
+        {
+          label: "Export Library",
+          submenu: [
+            { label: "As JSON (full backup)…", accelerator: "CmdOrCtrl+S", click: () => send("export-json") },
+            { label: "As CSV (spreadsheet)…", click: () => send("export-csv") },
+          ],
+        },
+        { type: "separator" },
+        { label: "Read Titles && Covers from Book Files", click: () => send("refresh-files") },
+        { label: "Look Up Missing Books Online", click: () => send("retry-lookup") },
+        { type: "separator" },
+        { label: "Load Sample Books", click: () => send("sample") },
+        { type: "separator" },
+        { role: IS_WIN ? "quit" : "close", label: IS_WIN ? "E&xit" : undefined },
+      ],
+    },
+    {
+      label: "&Edit",
+      submenu: [
+        { role: "undo" }, { role: "redo" }, { type: "separator" },
+        { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" },
+        { type: "separator" },
+        { label: "Find Books…", accelerator: "CmdOrCtrl+F", click: () => send("find") },
+        { type: "separator" },
+        { label: "Delete All Books…", click: () => send("delete-all") },
+      ],
+    },
+    {
+      label: "&View",
+      submenu: [
+        { label: "Grid", type: "radio", checked: menuState.view === "grid", accelerator: "CmdOrCtrl+1", click: () => send("view", "grid") },
+        { label: "List", type: "radio", checked: menuState.view === "list", accelerator: "CmdOrCtrl+2", click: () => send("view", "list") },
+        { type: "separator" },
+        { label: "Group By", submenu: radio(GROUPS, "group", "group") },
+        { label: "Sort By", submenu: radio(SORTS, "sort", "sort") },
+        { type: "separator" },
+        { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+        { role: "reload" },
+        { role: "toggleDevTools" },
+      ],
+    },
+    {
+      label: "&Settings",
+      submenu: [
+        { label: "Preferences…", accelerator: "CmdOrCtrl+,", click: () => send("settings") },
+        { type: "separator" },
+        { label: "Use Title && Cover from the Book File", type: "checkbox", checked: menuState.preferFileData, click: (item) => send("prefer-file", item.checked) },
+        { label: "Look Up Missing Details Online", type: "checkbox", checked: menuState.autoLookup, click: (item) => send("auto-lookup", item.checked) },
+        {
+          label: "Open Books In",
+          submenu: [
+            { label: "Book Organizer Reader", type: "radio", checked: menuState.openWith === "reader", click: () => send("open-with", "reader") },
+            { label: "Default Windows App", type: "radio", checked: menuState.openWith === "system", click: () => send("open-with", "system") },
+          ],
+        },
+        {
+          label: "Theme",
+          submenu: [
+            { label: "Same as Windows", type: "radio", checked: menuState.theme === "system", click: () => send("theme", "system") },
+            { label: "Light", type: "radio", checked: menuState.theme === "light", click: () => send("theme", "light") },
+            { label: "Dark", type: "radio", checked: menuState.theme === "dark", click: () => send("theme", "dark") },
+          ],
+        },
+        { type: "separator" },
+        { label: "Open Data Folder", click: () => shell.openPath(app.getPath("userData")) },
+      ],
+    },
+    {
+      label: "&Help",
+      submenu: [
+        {
+          label: "Keyboard Shortcuts",
+          click: () => dialog.showMessageBox({
+            type: "info", title: "Keyboard shortcuts", message: "Keyboard shortcuts",
+            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library",
+          }),
+        },
+        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog and read your books and ebook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla)." }) },
       ],
     },
   ];

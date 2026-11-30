@@ -166,3 +166,119 @@ test("findBestMatch borrows a cover from Google Books when Open Library has none
   assert.equal(m.source, "openlibrary");
   assert.equal(m.cover, "https://books.google.com/sicp");
 });
+
+// ---------- Embedded titles & covers ----------
+const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
+
+function makeMobi({ title, authors, isbn, cover }) {
+  const enc = new TextEncoder();
+  const exthRecs = [];
+  const rec = (type, data) => {
+    const b = Buffer.alloc(8 + data.length);
+    b.writeUInt32BE(type, 0); b.writeUInt32BE(8 + data.length, 4); Buffer.from(data).copy(b, 8);
+    exthRecs.push(b);
+  };
+  for (const a of authors) rec(100, enc.encode(a));
+  if (isbn) rec(104, enc.encode(isbn));
+  rec(503, enc.encode(title));
+  const off = Buffer.alloc(4); off.writeUInt32BE(0); rec(201, off);
+  const exthBody = Buffer.concat(exthRecs);
+  const exth = Buffer.alloc(12); exth.write("EXTH", 0); exth.writeUInt32BE(12 + exthBody.length, 4); exth.writeUInt32BE(exthRecs.length, 8);
+  const headerLen = 232;
+  const rec0 = Buffer.alloc(16 + headerLen);
+  rec0.write("MOBI", 16); rec0.writeUInt32BE(headerLen, 20); rec0.writeUInt32BE(65001, 28);
+  const fullName = Buffer.from("Short Name");
+  rec0.writeUInt32BE(16 + headerLen + 12 + exthBody.length, 84); rec0.writeUInt32BE(fullName.length, 88);
+  rec0.writeUInt32BE(2, 108); // first image record
+  rec0.writeUInt32BE(0x40, 128); // has EXTH
+  const records = [Buffer.concat([rec0, exth, exthBody, fullName, Buffer.alloc(4)]), Buffer.from("text record"), Buffer.from(cover)];
+  const head = Buffer.alloc(78 + records.length * 8 + 2);
+  head.write("short_name", 0); head.write("BOOKMOBI", 60); head.writeUInt16BE(records.length, 76);
+  let pos = head.length;
+  records.forEach((r, i) => { head.writeUInt32BE(pos, 78 + i * 8); pos += r.length; });
+  return new Blob([head, ...records]);
+}
+
+test("reads title, authors, ISBN and cover from a Kindle MOBI/AZW3 file", async () => {
+  const mobi = makeMobi({ title: "The Dispossessed", authors: ["Le Guin, Ursula K."], isbn: "9780061054884", cover: JPEG });
+  const meta = await S.extractMetadata(mobi, "Kindle/the_dispossessed.azw3", { withCover: true });
+  assert.equal(meta.title, "The Dispossessed");
+  assert.equal(meta.author, "Ursula K. Le Guin");
+  assert.equal(meta.isbn, "9780061054884");
+  assert.equal(meta.fromFile, true);
+  assert.equal(meta.cover.type, "image/jpeg");
+  assert.deepEqual(Array.from(meta.cover.bytes), Array.from(JPEG));
+  const noCover = await S.extractMetadata(mobi, "x.mobi");
+  assert.equal(noCover.cover, null);
+});
+
+test("reads FB2 title, author, genre and the base64 cover, honouring the declared encoding", async () => {
+  const xml = `<?xml version="1.0" encoding="windows-1251"?>
+<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><description><title-info>
+<genre>sf_fantasy</genre><author><first-name>Михаил</first-name><last-name>Булгаков</last-name></author>
+<book-title>Мастер и Маргарита</book-title><date>1967</date><coverpage><image l:href="#cover.png"/></coverpage>
+</title-info></description><body><p>Текст</p></body>
+<binary id="cover.png" content-type="image/png">${Buffer.from(PNG).toString("base64")}</binary></FictionBook>`;
+  const bytes = new TextEncoder().encode(xml); // re-encode as windows-1251 below
+  const iconv = new TextDecoder("utf-8").decode(bytes);
+  const cp1251 = Buffer.from(Array.from(iconv, (ch) => {
+    const c = ch.charCodeAt(0);
+    return c >= 0x410 && c <= 0x44f ? c - 0x410 + 0xc0 : c;
+  }));
+  const meta = await S.extractMetadata(new Blob([cp1251]), "books/master.fb2", { withCover: true });
+  assert.equal(meta.title, "Мастер и Маргарита");
+  assert.equal(meta.author, "Михаил Булгаков");
+  assert.equal(meta.year, 1967);
+  assert.equal(S.classifyGenre(meta.subjects).genre, "Fantasy");
+  assert.equal(meta.cover.type, "image/png");
+});
+
+test("reads CBZ ComicInfo and uses the first page (natural order) as cover", async () => {
+  const cbz = makeZip({
+    "ComicInfo.xml": "<ComicInfo><Series>Saga</Series><Number>1</Number><Writer>Brian K. Vaughan</Writer><Year>2012</Year></ComicInfo>",
+    "pages/10.jpg": Buffer.from([...PNG]),
+    "pages/2.jpg": Buffer.from([...PNG]),
+    "pages/1.jpg": Buffer.from(JPEG),
+  });
+  const meta = await S.extractMetadata(cbz, "Comics/saga-v1.cbz", { withCover: true });
+  assert.equal(meta.title, "Saga #1");
+  assert.equal(meta.author, "Brian K. Vaughan");
+  assert.equal(meta.year, 2012);
+  assert.equal(meta.cover.type, "image/jpeg");
+  assert.deepEqual((await S.listComicPages(cbz)).map((e) => e.name), ["pages/1.jpg", "pages/2.jpg", "pages/10.jpg"]);
+});
+
+test("finds EPUB covers declared in EPUB 2 and EPUB 3 styles, and reads the spine", async () => {
+  const container = '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>';
+  const epub2 = makeZip({
+    mimetype: "application/epub+zip",
+    "META-INF/container.xml": container,
+    "OEBPS/content.opf": `<package><metadata xmlns:dc="dc"><dc:title>Emma</dc:title><dc:creator>Jane Austen</dc:creator><meta name="cover" content="cov"/></metadata>
+      <manifest><item id="cov" href="Images/front%20cover.jpg" media-type="image/jpeg"/><item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="Text/ch2.xhtml" media-type="application/xhtml+xml"/></manifest>
+      <spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>`,
+    "OEBPS/Images/front cover.jpg": Buffer.from(JPEG),
+    "OEBPS/Text/ch1.xhtml": "<html><body><p>One</p></body></html>",
+    "OEBPS/Text/ch2.xhtml": "<html><body><p>Two</p></body></html>",
+  });
+  const m2 = await S.readEpubMetadata(epub2, { withCover: true });
+  assert.equal(m2.title, "Emma");
+  assert.equal(m2.cover.type, "image/jpeg");
+  const pkg = await S.readEpubPackage(epub2);
+  assert.deepEqual(pkg.spine.map((s) => s.path), ["OEBPS/Text/ch1.xhtml", "OEBPS/Text/ch2.xhtml"]);
+  assert.equal(S.resolveZipPath("OEBPS/Text/", "../Images/a.jpg#x"), "OEBPS/Images/a.jpg");
+
+  const epub3 = makeZip({
+    mimetype: "application/epub+zip",
+    "META-INF/container.xml": container,
+    "OEBPS/content.opf": `<package><metadata xmlns:dc="dc"><dc:title>Persuasion</dc:title></metadata>
+      <manifest><item id="x" href="img/c.png" media-type="image/png" properties="cover-image"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest>
+      <spine><itemref idref="nav"/></spine></package>`,
+    "OEBPS/img/c.png": Buffer.from(PNG),
+    "OEBPS/nav.xhtml": "<html><body><nav><ol><li><a href='nav.xhtml'>Start</a></li></ol></nav></body></html>",
+  });
+  const m3 = await S.extractMetadata(epub3, "persuasion.epub", { withCover: true });
+  assert.equal(m3.title, "Persuasion");
+  assert.equal(m3.cover.type, "image/png");
+  assert.equal((await S.readEpubPackage(epub3)).navPath, "OEBPS/nav.xhtml");
+});

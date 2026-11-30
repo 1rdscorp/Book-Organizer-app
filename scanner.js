@@ -287,20 +287,294 @@
     };
   }
 
-  async function readEpubMetadata(blob) {
+  // ---------- Shared helpers for embedded covers ----------
+  const MAX_COVER_BYTES = 12 * 1024 * 1024;
+  function sniffImageType(b) {
+    if (!b || b.length < 12) return "";
+    if (b[0] === 0xff && b[1] === 0xd8) return "image/jpeg";
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return "image/gif";
+    if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45) return "image/webp";
+    if (b[0] === 0x42 && b[1] === 0x4d) return "image/bmp";
+    return "";
+  }
+  const IMAGE_EXT = /\.(jpe?g|png|gif|webp|bmp)$/i;
+  function attrsOf(tag) {
+    const out = {};
+    for (const m of String(tag).matchAll(/([\w:.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) out[m[1].toLowerCase()] = decodeXml(m[3] ?? m[4] ?? "");
+    return out;
+  }
+  /** Resolve an href relative to a directory inside a zip ("OEBPS/Text/" + "../Images/c.jpg"). */
+  function resolveZipPath(dir, href) {
+    const clean = String(href || "").split("#")[0].split("?")[0];
+    let decoded = clean;
+    try { decoded = decodeURIComponent(clean); } catch { /* keep as is */ }
+    const parts = (decoded.startsWith("/") ? decoded.slice(1) : dir + decoded).split("/");
+    const out = [];
+    for (const p of parts) {
+      if (p === "..") out.pop();
+      else if (p !== "." && p !== "") out.push(p);
+    }
+    return out.join("/");
+  }
+  function naturalCompare(a, b) {
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+  }
+
+  // ---------- EPUB ----------
+  /** Open an EPUB: zip directory, package metadata, manifest, spine and cover location. */
+  async function readEpubPackage(blob) {
     const entries = await readZipDirectory(blob);
-    const find = (name) => entries.find((e) => e.name === name) || entries.find((e) => e.name.toLowerCase() === name.toLowerCase());
+    const byName = new Map(entries.map((e) => [e.name, e]));
+    const byLower = new Map(entries.map((e) => [e.name.toLowerCase(), e]));
+    const find = (name) => byName.get(name) || byLower.get(String(name).toLowerCase()) || null;
     const dec = new TextDecoder();
     let opfEntry = null;
     const container = find("META-INF/container.xml");
     if (container) {
       const xml = dec.decode(await readZipEntry(blob, container));
       const m = /full-path\s*=\s*["']([^"']+)["']/i.exec(xml);
-      if (m) opfEntry = find(decodeURIComponent(m[1]));
+      if (m) opfEntry = find(resolveZipPath("", m[1]));
     }
     if (!opfEntry) opfEntry = entries.find((e) => /\.opf$/i.test(e.name));
-    if (!opfEntry || opfEntry.size > 4 * 1024 * 1024) return null;
-    return parseOpf(dec.decode(await readZipEntry(blob, opfEntry)));
+    if (!opfEntry || opfEntry.size > 4 * 1024 * 1024) throw new Error("No EPUB package document");
+    const opfPath = opfEntry.name;
+    const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/") + 1) : "";
+    const xml = dec.decode(await readZipEntry(blob, opfEntry));
+    const meta = parseOpf(xml);
+
+    const manifest = new Map();
+    for (const m of xml.matchAll(/<(?:\w+:)?item\b[^>]*>/gi)) {
+      const a = attrsOf(m[0]);
+      if (!a.id || !a.href) continue;
+      manifest.set(a.id, { id: a.id, path: resolveZipPath(opfDir, a.href), type: a["media-type"] || "", props: a.properties || "" });
+    }
+    const spineTag = /<(?:\w+:)?spine\b[^>]*>/i.exec(xml);
+    const spineAttrs = spineTag ? attrsOf(spineTag[0]) : {};
+    const spine = [];
+    for (const m of xml.matchAll(/<(?:\w+:)?itemref\b[^>]*>/gi)) {
+      const a = attrsOf(m[0]);
+      const item = manifest.get(a.idref);
+      if (item && find(item.path)) spine.push({ ...item, linear: a.linear !== "no" });
+    }
+    const navItem = Array.from(manifest.values()).find((i) => /\bnav\b/.test(i.props));
+    const ncxItem = manifest.get(spineAttrs.toc) || Array.from(manifest.values()).find((i) => /ncx/i.test(i.type));
+
+    // Cover image: EPUB 3 property, EPUB 2 <meta name="cover">, <guide>, then a manifest item named "cover".
+    const isImage = (i) => i && (/^image\//i.test(i.type) || IMAGE_EXT.test(i.path)) && !/svg/i.test(i.type);
+    let coverPath = "";
+    const prop = Array.from(manifest.values()).find((i) => /\bcover-image\b/.test(i.props) && isImage(i));
+    if (prop) coverPath = prop.path;
+    if (!coverPath) {
+      const metaCover = Array.from(xml.matchAll(/<(?:\w+:)?meta\b[^>]*>/gi)).map((m) => attrsOf(m[0])).find((a) => a.name === "cover");
+      if (metaCover && metaCover.content) {
+        const item = manifest.get(metaCover.content) || Array.from(manifest.values()).find((i) => i.path === resolveZipPath(opfDir, metaCover.content));
+        if (isImage(item)) coverPath = item.path;
+      }
+    }
+    if (!coverPath) {
+      const ref = Array.from(xml.matchAll(/<(?:\w+:)?reference\b[^>]*>/gi)).map((m) => attrsOf(m[0])).find((a) => /cover/i.test(a.type || "") && a.href);
+      if (ref) {
+        const target = resolveZipPath(opfDir, ref.href);
+        if (IMAGE_EXT.test(target)) coverPath = target;
+        else if (find(target) && find(target).size < 512 * 1024) {
+          const page = dec.decode(await readZipEntry(blob, find(target)));
+          const img = /<(?:img|(?:\w+:)?image)\b[^>]*>/i.exec(page);
+          if (img) {
+            const a = attrsOf(img[0]);
+            const src = a.src || a["xlink:href"] || a.href;
+            if (src) coverPath = resolveZipPath(target.slice(0, target.lastIndexOf("/") + 1), src);
+          }
+        }
+      }
+    }
+    if (!coverPath) {
+      const named = Array.from(manifest.values()).find((i) => isImage(i) && /cover/i.test(i.id + " " + i.path));
+      if (named) coverPath = named.path;
+    }
+    return {
+      entries, find, opfPath, opfDir, meta, manifest, spine,
+      navPath: navItem ? navItem.path : "",
+      ncxPath: ncxItem ? ncxItem.path : "",
+      coverPath: coverPath && find(coverPath) ? find(coverPath).name : "",
+      read: (path) => {
+        const e = find(path);
+        if (!e) throw new Error("Missing " + path);
+        return readZipEntry(blob, e);
+      },
+    };
+  }
+
+  async function readEpubMetadata(blob, { withCover = false } = {}) {
+    const pkg = await readEpubPackage(blob);
+    const meta = { ...pkg.meta };
+    if (withCover && pkg.coverPath && pkg.find(pkg.coverPath).size <= MAX_COVER_BYTES) {
+      try {
+        const bytes = await pkg.read(pkg.coverPath);
+        const type = sniffImageType(bytes);
+        if (type) meta.cover = { bytes, type };
+      } catch { /* no cover */ }
+    }
+    return meta;
+  }
+
+  // ---------- MOBI / AZW / AZW3 (Kindle) ----------
+  /** Title, author, ISBN and cover from a Mobipocket/KF8 file's headers (readable even when the text is DRM-protected). */
+  async function readMobiMetadata(blob, { withCover = false } = {}) {
+    const head = new DataView(await blob.slice(0, 78).arrayBuffer());
+    const magic = String.fromCharCode(...new Uint8Array(head.buffer, 60, 8));
+    if (!/^(BOOKMOBI|TEXtREAd)$/.test(magic)) throw new Error("Not a Mobipocket file");
+    const count = head.getUint16(76);
+    const list = new DataView(await blob.slice(78, 78 + count * 8).arrayBuffer());
+    const offsets = [];
+    for (let i = 0; i < count; i++) offsets.push(list.getUint32(i * 8));
+    offsets.push(blob.size);
+    const pdbName = decodeLatin1(new Uint8Array(head.buffer, 0, 32)).replace(/\0.*$/s, "").replace(/_/g, " ");
+    const rec0 = new DataView(await blob.slice(offsets[0], Math.min(offsets[1], offsets[0] + 256 * 1024)).arrayBuffer());
+    const meta = { title: "", author: "", isbn: "", year: null, publisher: "", subjects: [] };
+    if (rec0.byteLength < 24 || String.fromCharCode(rec0.getUint8(16), rec0.getUint8(17), rec0.getUint8(18), rec0.getUint8(19)) !== "MOBI") {
+      meta.title = cleanValue(pdbName);
+      return meta;
+    }
+    const headerLen = rec0.getUint32(20);
+    const encoding = rec0.getUint32(28) === 65001 ? "utf-8" : "windows-1252";
+    const dec = new TextDecoder(encoding);
+    const bytesAt = (off, len) => new Uint8Array(rec0.buffer, rec0.byteOffset + off, Math.max(0, Math.min(len, rec0.byteLength - off)));
+    const fullNameOff = rec0.getUint32(84), fullNameLen = rec0.getUint32(88);
+    const firstImage = headerLen >= 0x5c ? rec0.getUint32(108) : 0xffffffff;
+    const hasExth = (rec0.getUint32(128) & 0x40) !== 0;
+    let title = fullNameOff + fullNameLen <= rec0.byteLength ? dec.decode(bytesAt(fullNameOff, fullNameLen)) : "";
+    const authors = [];
+    let coverOffset = -1, thumbOffset = -1;
+    const exthStart = 16 + headerLen;
+    if (hasExth && exthStart + 12 <= rec0.byteLength && String.fromCharCode(...bytesAt(exthStart, 4)) === "EXTH") {
+      const n = rec0.getUint32(exthStart + 8);
+      let p = exthStart + 12;
+      for (let i = 0; i < n && p + 8 <= rec0.byteLength; i++) {
+        const type = rec0.getUint32(p), len = rec0.getUint32(p + 4);
+        if (len < 8) break;
+        const data = bytesAt(p + 8, len - 8);
+        const text = () => dec.decode(data).replace(/\0+$/, "").trim();
+        if (type === 100) authors.push(text());
+        else if (type === 101) meta.publisher = cleanValue(text());
+        else if (type === 104) { const v = L.normalizeIsbn(text()); if (L.isValidIsbn(v)) meta.isbn = v; }
+        else if (type === 105) meta.subjects.push(text());
+        else if (type === 106) { const y = /\b(1[5-9]|20)\d{2}\b/.exec(text()); if (y) meta.year = Number(y[0]); }
+        else if (type === 503) title = text() || title;
+        else if (type === 201 && data.length >= 4) coverOffset = new DataView(data.buffer, data.byteOffset, 4).getUint32(0);
+        else if (type === 202 && data.length >= 4) thumbOffset = new DataView(data.buffer, data.byteOffset, 4).getUint32(0);
+        p += len;
+      }
+    }
+    meta.title = cleanValue(title) || cleanValue(pdbName);
+    meta.author = Array.from(new Set(authors.map(cleanValue).filter(Boolean).map(flipName))).join(", ");
+    if (withCover && firstImage !== 0xffffffff) {
+      for (const off of [coverOffset, thumbOffset]) {
+        if (off < 0 || off === 0xffffffff) continue;
+        const idx = firstImage + off;
+        if (idx >= count) continue;
+        const size = offsets[idx + 1] - offsets[idx];
+        if (size <= 0 || size > MAX_COVER_BYTES) continue;
+        const bytes = new Uint8Array(await blob.slice(offsets[idx], offsets[idx + 1]).arrayBuffer());
+        const type = sniffImageType(bytes);
+        if (type) { meta.cover = { bytes, type }; break; }
+      }
+    }
+    return meta;
+  }
+  function decodeLatin1(bytes) { return new TextDecoder("windows-1252").decode(bytes); }
+
+  // ---------- FB2 (FictionBook) ----------
+  const FB2_GENRES = [
+    [/^sf_fantasy|fantasy/, "Fantasy"], [/^sf_horror|horror/, "Horror"], [/^sf/, "Science fiction"],
+    [/^det|detective/, "Mystery"], [/thriller/, "Thriller"], [/^love/, "Romance"], [/^prose_history/, "Historical fiction"],
+    [/^prose_classic|classic/, "Classics"], [/^prose|^literature/, "Literary fiction"], [/^poetry/, "Poetry"],
+    [/^dramaturgy/, "Drama"], [/biograph/, "Biography & memoir"], [/^sci_history|history/, "History"],
+    [/philosoph/, "Philosophy"], [/^religion/, "Religion & spirituality"], [/psycholog/, "Psychology"],
+    [/^comp/, "Computers & programming"], [/^sci/, "Science & nature"], [/cooking/, "Cooking"],
+    [/^child/, "Children's"], [/^comics/, "Comics & graphic novels"], [/^business|economic/, "Business & economics"],
+  ];
+  function decodeFb2(bytes) {
+    const head = new TextDecoder("latin1").decode(bytes.subarray(0, 200));
+    const enc = (/encoding\s*=\s*["']([\w-]+)["']/i.exec(head) || [])[1] || "utf-8";
+    try { return new TextDecoder(enc).decode(bytes); } catch { return new TextDecoder().decode(bytes); }
+  }
+  function parseFb2(text, { withCover = false } = {}) {
+    const titleInfo = (/<title-info>([\s\S]*?)<\/title-info>/i.exec(text) || [])[1] || "";
+    const pick = (src, tag) => decodeXml((new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "i").exec(src) || [])[1] || "");
+    const authors = Array.from(titleInfo.matchAll(/<author>([\s\S]*?)<\/author>/gi)).map((m) =>
+      [pick(m[1], "first-name"), pick(m[1], "middle-name"), pick(m[1], "last-name")].filter(Boolean).join(" ") || pick(m[1], "nickname"));
+    const publish = (/<publish-info>([\s\S]*?)<\/publish-info>/i.exec(text) || [])[1] || "";
+    const genres = Array.from(titleInfo.matchAll(/<genre\b[^>]*>([\s\S]*?)<\/genre>/gi)).map((m) => decodeXml(m[1]).toLowerCase());
+    const isbn = L.normalizeIsbn(pick(publish, "isbn"));
+    const year = /\b(1[5-9]|20)\d{2}\b/.exec(pick(titleInfo, "date") || pick(publish, "year"));
+    const meta = {
+      title: cleanValue(pick(titleInfo, "book-title")),
+      author: authors.map(cleanValue).filter(Boolean).join(", "),
+      isbn: L.isValidIsbn(isbn) ? isbn : "",
+      year: year ? Number(year[0]) : null,
+      publisher: cleanValue(pick(publish, "publisher")),
+      subjects: genres.map((g) => (FB2_GENRES.find(([re]) => re.test(g)) || [null, g.replace(/_/g, " ")])[1]),
+    };
+    if (withCover) {
+      const coverpage = (/<coverpage>([\s\S]*?)<\/coverpage>/i.exec(titleInfo) || [])[1] || "";
+      const ref = (/(?:l|xlink):href\s*=\s*["']#?([^"']+)["']/i.exec(coverpage) || [])[1];
+      if (ref) {
+        const esc = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const bin = new RegExp(`<binary\\b[^>]*id\\s*=\\s*["']${esc}["'][^>]*>([\\s\\S]*?)</binary>`, "i").exec(text);
+        if (bin) {
+          try {
+            const raw = atob(bin[1].replace(/\s+/g, ""));
+            const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+            const type = sniffImageType(bytes);
+            if (type) meta.cover = { bytes, type };
+          } catch { /* bad base64 */ }
+        }
+      }
+    }
+    return meta;
+  }
+  async function readFb2Metadata(blob, opts = {}) {
+    if (blob.size > 60 * 1024 * 1024) throw new Error("FB2 too large");
+    // Without a cover, the description at the top of the file is enough.
+    const bytes = new Uint8Array(await (opts.withCover ? blob : blob.slice(0, 256 * 1024)).arrayBuffer());
+    return parseFb2(decodeFb2(bytes), opts);
+  }
+
+  // ---------- CBZ (comic book zip) ----------
+  async function listComicPages(blob) {
+    const entries = await readZipDirectory(blob);
+    return entries
+      .filter((e) => IMAGE_EXT.test(e.name) && !/(^|\/)(__MACOSX|\.)/.test(e.name) && e.size > 0)
+      .sort((a, b) => naturalCompare(a.name, b.name));
+  }
+  async function readCbzMetadata(blob, { withCover = false } = {}) {
+    const entries = await readZipDirectory(blob);
+    const meta = { title: "", author: "", isbn: "", year: null, publisher: "", subjects: ["Comics"] };
+    const info = entries.find((e) => /(^|\/)comicinfo\.xml$/i.test(e.name));
+    if (info && info.size < 1024 * 1024) {
+      const xml = new TextDecoder().decode(await readZipEntry(blob, info));
+      const pick = (tag) => decodeXml((new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "i").exec(xml) || [])[1] || "");
+      const series = pick("Series"), number = pick("Number"), title = pick("Title");
+      meta.title = cleanValue(series ? `${series}${number ? " #" + number : ""}${title ? ": " + title : ""}` : title);
+      meta.author = cleanValue(pick("Writer"));
+      meta.publisher = cleanValue(pick("Publisher"));
+      const y = /\d{4}/.exec(pick("Year"));
+      if (y) meta.year = Number(y[0]);
+      if (pick("Genre")) meta.subjects.push(...pick("Genre").split(/[,;]/));
+    }
+    if (withCover) {
+      const pages = entries
+        .filter((e) => IMAGE_EXT.test(e.name) && !/(^|\/)(__MACOSX|\.)/.test(e.name) && e.size > 0 && e.size <= MAX_COVER_BYTES)
+        .sort((a, b) => naturalCompare(a.name, b.name));
+      const first = pages.find((e) => /cover/i.test(e.name)) || pages[0];
+      if (first) {
+        const bytes = await readZipEntry(blob, first);
+        const type = sniffImageType(bytes);
+        if (type) meta.cover = { bytes, type };
+      }
+    }
+    return meta;
   }
 
   // ---------- PDF ----------
@@ -361,14 +635,29 @@
     return { title, author: author.split(/\s*;\s*/).map(flipName).join(", ") };
   }
 
-  /** Combine file-name guesses with embedded metadata. `file` is a Blob/File. */
-  async function extractMetadata(file, relPath) {
+  /** Formats whose title/author we can read from inside the file. */
+  const EMBEDDED_READERS = {
+    epub: readEpubMetadata,
+    pdf: readPdfMetadata,
+    mobi: readMobiMetadata, azw: readMobiMetadata, azw3: readMobiMetadata, pdb: readMobiMetadata,
+    fb2: readFb2Metadata,
+    cbz: readCbzMetadata,
+  };
+  /** Formats the built-in reader can display. */
+  const READABLE_FORMATS = ["epub", "pdf", "fb2", "cbz"];
+
+  /**
+   * Combine file-name guesses with metadata embedded in the book file.
+   * `file` is a Blob/File (anything with size + slice). With { withCover: true } an embedded
+   * cover image is returned as meta.cover = { bytes, type } when the format has one.
+   */
+  async function extractMetadata(file, relPath, opts = {}) {
     const guess = parseFilename(relPath || file.name);
-    const meta = { ...guess, subjects: [], publisher: "", fromFile: false };
+    const meta = { ...guess, subjects: [], publisher: "", fromFile: false, cover: null };
+    const reader = EMBEDDED_READERS[guess.format];
+    if (!reader) return meta;
     try {
-      let embedded = null;
-      if (guess.format === "epub") embedded = await readEpubMetadata(file);
-      else if (guess.format === "pdf") embedded = await readPdfMetadata(file);
+      const embedded = await reader(file, { withCover: !!opts.withCover });
       if (embedded) {
         if (embedded.title && embedded.title.length >= 2) { meta.title = embedded.title; meta.fromFile = true; }
         if (embedded.author) meta.author = embedded.author;
@@ -376,6 +665,7 @@
         if (embedded.year) meta.year = embedded.year;
         if (embedded.publisher) meta.publisher = embedded.publisher;
         if (embedded.subjects) meta.subjects = embedded.subjects;
+        if (embedded.cover) meta.cover = embedded.cover;
       }
     } catch { /* unreadable / DRM / unusual file: keep the file-name guess */ }
     return meta;
@@ -562,6 +852,8 @@
   const api = {
     EBOOK_EXTENSIONS, SKIP_DIRS, extOf, isEbookFile, classifyGenre, ALL_GENRES, isGenreName,
     looksLikePerson, parseFilename, flipName, readZipDirectory, readZipEntry, parseOpf, readEpubMetadata,
+    readEpubPackage, resolveZipPath, readMobiMetadata, parseFb2, decodeFb2, readFb2Metadata, readCbzMetadata,
+    listComicPages, sniffImageType, cleanValue, decodeXml, READABLE_FORMATS,
     readPdfMetadata, extractMetadata, titleSimilarity, scoreCandidate, pickBest, cleanQueryTitle,
     searchCandidates, findBestMatch,
   };

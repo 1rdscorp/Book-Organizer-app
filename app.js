@@ -12,7 +12,8 @@
   let books = load();
   let folders = loadFolders();
   const prefs = Object.assign(
-    { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false, autoLookup: true },
+    { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false,
+      autoLookup: true, preferFileData: true, openWith: "reader", theme: "system" },
     safeParse(storageGet(PREFS_KEY)) || {}
   );
   let query = "";
@@ -44,7 +45,25 @@
     if (renderTimer) return;
     renderTimer = setTimeout(() => { renderTimer = null; render(); }, 800);
   }
-  function savePrefs() { storageSet(PREFS_KEY, JSON.stringify(prefs)); }
+  function savePrefs() {
+    storageSet(PREFS_KEY, JSON.stringify(prefs));
+    applyTheme();
+    syncMenu();
+  }
+  function applyTheme() {
+    const root = document.documentElement;
+    if (prefs.theme === "light" || prefs.theme === "dark") root.dataset.theme = prefs.theme;
+    else delete root.dataset.theme;
+  }
+  /** Keep the desktop app's menu (checkmarks, radio items) in step with the current settings. */
+  function syncMenu() {
+    if (desktop && desktop.setMenuState) {
+      desktop.setMenuState({
+        view: prefs.view, group: prefs.group, sort: prefs.sort, autoLookup: !!prefs.autoLookup,
+        preferFileData: !!prefs.preferFileData, openWith: prefs.openWith, theme: prefs.theme,
+      });
+    }
+  }
 
   // ---------- Helpers ----------
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -61,11 +80,21 @@
     if (!n) return "";
     return `<span class="stars-display" aria-label="${n} out of 5 stars">${"★".repeat(n)}<span class="off">${"★".repeat(5 - n)}</span></span>`;
   }
+  const coverUrls = new Map(); // book id -> object URL of the cover taken from the book file
   function coverHtml(b) {
-    const img = b.cover || (b.isbn ? `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(b.isbn)}-M.jpg?default=false` : "");
-    const loading = b.lookup === "pending" && !b.cover ? " loading" : "";
+    const local = coverUrls.get(b.id) || "";
+    const online = b.cover || (b.isbn ? `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(b.isbn)}-M.jpg?default=false` : "");
+    const img = local && (prefs.preferFileData || !online) ? local : online || local;
+    const loading = b.lookup === "pending" && !img ? " loading" : "";
+    let chip = "";
+    if (b.filePath) {
+      const inApp = prefs.openWith !== "system" && window.BookReader.canRead(b.format);
+      const progress = inApp ? window.BookReader.getProgress(b.id) : null;
+      chip = `<span class="read-chip" role="button" data-read="${esc(b.id)}" title="${inApp ? "Read in Book Organizer" : "Open the file"}">${inApp ? "📖 Read" : "Open"}${progress && progress.percent ? `<span class="pct">${progress.percent}%</span>` : ""}</span>`;
+    }
     return `<div class="cover${loading}" style="--hue:${hueFor(b.title + b.author)}">
       ${b.format ? `<span class="fmt">${esc(b.format.toUpperCase())}</span>` : ""}
+      ${chip}
       <div class="c-title">${esc(b.title)}</div>
       <div class="c-author">${esc(b.author)}</div>
       ${img ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover />` : ""}
@@ -241,6 +270,11 @@
       $("#file-path").textContent = book.filePath;
       $("#file-path").title = book.filePath;
       $("#btn-show-file").hidden = !desktopLocation(book);
+      const readable = window.BookReader.canRead(book.format);
+      const progress = readable ? window.BookReader.getProgress(book.id) : null;
+      $("#btn-read").hidden = !readable;
+      $("#btn-read").textContent = progress && progress.percent ? `📖 Continue reading (${progress.percent}%)` : "📖 Read";
+      $("#btn-open-file").textContent = desktopLocation(book) ? "Open in default app" : "Open file";
     }
     form.elements.title.classList.remove("invalid");
     const b = book || {};
@@ -296,6 +330,7 @@
     const [removed] = books.splice(idx, 1);
     save();
     render();
+    cleanupRemoved([removed.id]);
     toast(`Deleted “${removed.title}”`, {
       label: "Undo",
       run: () => { books.splice(idx, 0, removed); save(); render(); },
@@ -386,6 +421,7 @@
     if (!books.length) return;
     if (!confirm(`Delete all ${books.length} books? Consider exporting a backup first.`)) return;
     const backup = books, backupFolders = folders;
+    cleanupRemoved(backup.map((b) => b.id));
     books = [];
     folders = [];
     prefs.folderId = "";
@@ -425,19 +461,21 @@
   function idb() {
     if (!dbPromise) {
       dbPromise = new Promise((resolve, reject) => {
-        const req = indexedDB.open("book-organizer", 1);
-        req.onupgradeneeded = () => req.result.createObjectStore("handles");
+        const req = indexedDB.open("book-organizer", 2);
+        req.onupgradeneeded = () => {
+          for (const name of ["handles", "covers"]) if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name);
+        };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
     }
     return dbPromise;
   }
-  async function idbRequest(mode, fn) {
+  async function idbRequest(mode, fn, store = "handles") {
     const db = await idb();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction("handles", mode);
-      const req = fn(tx.objectStore("handles"));
+      const tx = db.transaction(store, mode);
+      const req = fn(tx.objectStore(store));
       tx.oncomplete = () => resolve(req && req.result);
       tx.onerror = tx.onabort = () => reject(tx.error);
     });
@@ -445,6 +483,89 @@
   const handleGet = (key) => idbRequest("readonly", (st) => st.get(key)).catch(() => null);
   const handleSet = (key, value) => idbRequest("readwrite", (st) => st.put(value, key));
   const handleDel = (key) => idbRequest("readwrite", (st) => st.delete(key)).catch(() => {});
+
+  // ---------- Covers taken from book files (thumbnails in IndexedDB) ----------
+  const coverSet = (key, blob) => idbRequest("readwrite", (st) => st.put(blob, key), "covers");
+  const coverDel = (key) => idbRequest("readwrite", (st) => st.delete(key), "covers").catch(() => {});
+
+  async function loadCoverCache() {
+    try {
+      const db = await idb();
+      const [keys, values] = await new Promise((resolve, reject) => {
+        const tx = db.transaction("covers", "readonly");
+        const st = tx.objectStore("covers");
+        const k = st.getAllKeys(), v = st.getAll();
+        tx.oncomplete = () => resolve([k.result, v.result]);
+        tx.onerror = () => reject(tx.error);
+      });
+      const ids = new Set(books.map((b) => b.id));
+      const orphans = [];
+      keys.forEach((key, i) => {
+        if (ids.has(key)) coverUrls.set(key, URL.createObjectURL(values[i]));
+        else orphans.push(key);
+      });
+      setTimeout(() => orphans.forEach((key) => { if (!books.some((b) => b.id === key)) coverDel(key); }), 15000);
+      if (coverUrls.size) render();
+    } catch { /* IndexedDB unavailable: online covers only */ }
+  }
+
+  async function makeThumbnail(blob) {
+    const bmp = await createImageBitmap(blob);
+    try {
+      if (bmp.width < 40 || bmp.height < 40) return null; // placeholder pixels, not a real cover
+      const scale = Math.min(1, 360 / bmp.width, 540 / bmp.height);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bmp.width * scale));
+      canvas.height = Math.max(1, Math.round(bmp.height * scale));
+      canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      return await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    } finally {
+      bmp.close();
+    }
+  }
+  async function storeCover(bookId, blob) {
+    try {
+      const thumb = await makeThumbnail(blob);
+      if (!thumb) return false;
+      await coverSet(bookId, thumb);
+      const old = coverUrls.get(bookId);
+      if (old) URL.revokeObjectURL(old);
+      coverUrls.set(bookId, URL.createObjectURL(thumb));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  /** After the undo window, drop stored covers and reading positions of books that are gone. */
+  function cleanupRemoved(ids) {
+    setTimeout(() => {
+      for (const id of ids) {
+        if (books.some((b) => b.id === id)) continue; // undone
+        coverDel(id);
+        const url = coverUrls.get(id);
+        if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
+        window.BookReader.forgetProgress(id);
+      }
+    }, 8000);
+  }
+
+  const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms))]);
+
+  /** Title, author, ISBN... and the cover, read from inside the book file (PDFs via PDF.js). */
+  async function readBookFile(file, filePath) {
+    const meta = await S.extractMetadata(file, filePath, { withCover: true });
+    meta.coverBlob = meta.cover ? new Blob([meta.cover.bytes], { type: meta.cover.type }) : null;
+    if (meta.format === "pdf") {
+      try {
+        const info = await withTimeout(window.BookReader.pdfInfo(file), 30000);
+        if (!meta.fromFile && info.title) { meta.title = info.title; meta.fromFile = true; }
+        if (!meta.author && info.author) meta.author = info.author;
+        if (info.cover) meta.coverBlob = info.cover;
+        if (info.pages) meta.pages = info.pages;
+      } catch { /* damaged, encrypted or very slow PDF: keep what we have */ }
+    }
+    return meta;
+  }
 
   async function ensurePermission(handle) {
     if (!handle || !handle.queryPermission) return false;
@@ -596,7 +717,8 @@
         try { file = await item.getFile(); } catch { continue; }
         sessionFiles.set(filePath, file);
         knownPaths.add(filePath);
-        const meta = await S.extractMetadata(file, filePath);
+        showProgress(`Reading “${item.relPath.split("/").pop()}”… (${added} new so far)`, null);
+        const meta = await readBookFile(file, filePath);
         const fileFields = { format: meta.format, filePath, folderId: folder.id, fileSize: file.size };
 
         // A physical copy you already cataloged by hand? Attach the file to it instead of duplicating.
@@ -604,6 +726,7 @@
           (meta.author && normKey(b.title) === normKey(meta.title) && normKey(b.author) === normKey(meta.author))));
         if (twin) {
           Object.assign(twin, fileFields);
+          if (meta.coverBlob && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
           linked++;
           continue;
         }
@@ -614,6 +737,7 @@
           isbn: meta.isbn,
           year: meta.year,
           publisher: meta.publisher,
+          pages: meta.pages,
           genre: meta.genreHint || S.classifyGenre(meta.subjects).genre,
           status: "to-read",
           lookup: prefs.autoLookup ? "pending" : "",
@@ -621,6 +745,7 @@
         });
         books.push(book);
         newIds.push(book.id);
+        if (meta.coverBlob) await storeCover(book.id, meta.coverBlob);
         added++;
         if (added % 20 === 0) { scheduleSave(); scheduleRender(); }
         showProgress(`Scanning “${folder.name}”… ${added} new book${added === 1 ? "" : "s"}`, null);
@@ -692,11 +817,13 @@
     if (!m) return { ...book, lookup: failed ? "" : "unmatched" };
     const folderGenre = book.filePath ? S.parseFilename(book.filePath).genreHint : "";
     const online = S.classifyGenre(m.subjects);
+    // Title/author read from the book file win when "Use the title and cover from the book file" is on.
+    const keepFile = prefs.preferFileData && book.metaSource === "file";
     return L.normalizeBook({
       lookup: "matched",
-      metaSource: m.source,
-      title: m.title || book.title,
-      author: m.author || book.author,
+      metaSource: keepFile ? "file" : m.source,
+      title: keepFile ? book.title : m.title || book.title,
+      author: keepFile && book.author ? book.author : m.author || book.author,
       cover: book.cover || m.cover,
       isbn: book.isbn || m.isbn,
       year: m.year || book.year,
@@ -731,7 +858,7 @@
         ${unmatched ? `
           <button type="button" class="btn link" data-act="unmatched">${prefs.unmatched ? "Show all books" : `${unmatched} not found online — review`}</button>
           <button type="button" class="btn link" data-act="retry">Retry online lookup</button>` : ""}
-        <label><input type="checkbox" id="auto-lookup"${prefs.autoLookup ? " checked" : ""} /> Fetch titles &amp; covers online</label>
+        <button type="button" class="btn link" data-act="settings">⚙ Settings</button>
         <p class="hint-small">Your files never leave your computer. Only titles and authors are sent to Open Library / Google Books to find matches.</p>
       </div>`;
   }
@@ -749,6 +876,7 @@
         break;
       case "rescan": rescanFolder(folder); break;
       case "remove": removeFolder(folder); break;
+      case "settings": openSettings(); break;
       case "unmatched": prefs.unmatched = !prefs.unmatched; savePrefs(); render(); break;
       case "retry": {
         if (currentJob) { toast("Please wait for the current import to finish."); break; }
@@ -779,6 +907,7 @@
     const backupBooks = books, backupFolders = folders;
     books = books.filter((b) => b.folderId !== folder.id);
     folders = folders.filter((f) => f.id !== folder.id);
+    cleanupRemoved(affected.map((b) => b.id));
     save();
     render();
     toast(`Removed “${folder.name}”`, {
@@ -799,6 +928,32 @@
     return { root: folder.path, relPath: book.filePath.slice(folder.name.length + 1) };
   }
 
+  /** Get a readable File-like object for a book's file, or null if it can't be reached now. */
+  async function getBookFile(book) {
+    const loc = desktopLocation(book);
+    if (loc) {
+      const size = await desktop.fileSize(loc.root, loc.relPath).catch(() => null);
+      return size == null ? null : new DesktopFile(loc.root, loc.relPath, size);
+    }
+    const file = sessionFiles.get(book.filePath);
+    if (file) return file;
+    try {
+      if (book.folderId) {
+        const handle = await handleGet(book.folderId);
+        if (handle && (await ensurePermission(handle))) {
+          const parts = book.filePath.split("/").slice(1);
+          const name = parts.pop();
+          let dir = handle;
+          for (const p of parts) dir = await dir.getDirectoryHandle(p);
+          return await (await dir.getFileHandle(name)).getFile();
+        }
+      }
+    } catch { /* moved or permission denied */ }
+    return null;
+  }
+  const FILE_UNREACHABLE = "Can't open this file now — it may have moved, or your browser needs the folder re-added (📁 Add folders).";
+
+  /** Open the file in the system's default app (desktop) or the browser. */
   async function openBookFile(book) {
     const loc = desktopLocation(book);
     if (loc) {
@@ -809,24 +964,10 @@
     }
     // Open the tab right away (inside the click) so pop-up blockers allow it.
     const win = book.format === "pdf" ? window.open("", "_blank") : null;
-    let file = sessionFiles.get(book.filePath);
-    try {
-      if (!file && book.folderId) {
-        const handle = await handleGet(book.folderId);
-        if (handle && (await ensurePermission(handle))) {
-          const parts = book.filePath.split("/").slice(1);
-          const name = parts.pop();
-          let dir = handle;
-          for (const p of parts) dir = await dir.getDirectoryHandle(p);
-          file = await (await dir.getFileHandle(name)).getFile();
-        }
-      }
-    } catch {
-      file = null;
-    }
+    const file = await getBookFile(book);
     if (!file) {
       if (win) win.close();
-      toast("Can't open this file now — it may have moved, or your browser needs the folder re-added (📁 Add folders).");
+      toast(FILE_UNREACHABLE);
       return;
     }
     const url = URL.createObjectURL(file);
@@ -836,6 +977,122 @@
       document.body.appendChild(a); a.click(); a.remove();
     }
     setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  /** Read a book in the built-in reader. */
+  async function readBook(book) {
+    if (!book || !book.filePath) return;
+    if (!window.BookReader.canRead(book.format)) { openBookFile(book); return; }
+    const file = await getBookFile(book);
+    if (!file) { toast(FILE_UNREACHABLE); return; }
+    if (dialog.open) dialog.close();
+    window.BookReader.open(book, file, {
+      onClose: () => renderBooks(),
+      onOpenExternal: desktopLocation(book) ? () => openBookFile(book) : null,
+    });
+  }
+  /** Open a book the way Settings → "When I open a book" says. */
+  function openBook(book) {
+    if (prefs.openWith === "system" || !window.BookReader.canRead(book.format)) openBookFile(book);
+    else readBook(book);
+  }
+
+  // ---------- Read titles & covers from book files (for books already in the library) ----------
+  function enqueueRefresh() {
+    if (currentJob) { toast("Please wait for the current import to finish."); return; }
+    importChain = importChain.then(refreshFromFiles).catch((err) => { toast("Stopped: " + err.message); hideProgress(); currentJob = null; });
+  }
+  async function refreshFromFiles() {
+    const list = books.filter((b) => b.filePath);
+    if (!list.length) { toast("No books from folders yet — add a folder first."); return; }
+    const job = (currentJob = { cancelled: false });
+    let done = 0, changed = 0, covers = 0, missing = 0;
+    for (const b of list) {
+      if (job.cancelled) break;
+      showProgress(`Reading titles & covers from book files… ${done}/${list.length}`, done / list.length);
+      const file = await getBookFile(b);
+      done++;
+      if (!file) { missing++; continue; }
+      const meta = await readBookFile(file, b.filePath);
+      const idx = books.findIndex((x) => x.id === b.id);
+      if (idx < 0) continue;
+      const cur = books[idx];
+      const patch = {};
+      if (meta.fromFile && prefs.preferFileData) {
+        if (meta.title !== cur.title) patch.title = meta.title;
+        if (meta.author && meta.author !== cur.author) patch.author = meta.author;
+        patch.metaSource = "file";
+      }
+      for (const k of ["isbn", "year", "publisher", "pages"]) if (!cur[k] && meta[k]) patch[k] = meta[k];
+      if (Object.keys(patch).some((k) => k !== "metaSource")) changed++;
+      if (Object.keys(patch).length) books[idx] = L.normalizeBook(patch, cur);
+      if (meta.coverBlob && (await storeCover(b.id, meta.coverBlob))) covers++;
+      if (done % 10 === 0) { scheduleSave(); scheduleRender(); }
+    }
+    currentJob = null;
+    save();
+    render();
+    hideProgress();
+    toast(`Checked ${done} book file${done === 1 ? "" : "s"}: ${changed} updated, ${covers} cover${covers === 1 ? "" : "s"} found.` +
+      (missing ? ` ${missing} file${missing === 1 ? "" : "s"} couldn't be opened.` : ""));
+  }
+
+  // ---------- Settings ----------
+  const settingsDialog = $("#settings-dialog");
+  const settingsForm = $("#settings-form");
+  function openSettings() {
+    const f = settingsForm.elements;
+    const rs = window.BookReader.getSettings();
+    f.theme.value = prefs.theme;
+    f.preferFileData.checked = !!prefs.preferFileData;
+    f.autoLookup.checked = !!prefs.autoLookup;
+    f.openWith.value = prefs.openWith;
+    f.readerTheme.value = rs.theme;
+    f.readerFont.value = rs.font;
+    const sizes = Array.from(f.readerFontSize.options).map((o) => Number(o.value));
+    f.readerFontSize.value = String(sizes.reduce((a, b) => (Math.abs(b - rs.fontSize) < Math.abs(a - rs.fontSize) ? b : a)));
+    if (!settingsDialog.open) settingsDialog.showModal();
+  }
+  function onSettingsChange() {
+    const f = settingsForm.elements;
+    Object.assign(prefs, {
+      theme: f.theme.value,
+      preferFileData: f.preferFileData.checked,
+      autoLookup: f.autoLookup.checked,
+      openWith: f.openWith.value,
+    });
+    savePrefs();
+    window.BookReader.setSettings({ theme: f.readerTheme.value, font: f.readerFont.value, fontSize: Number(f.readerFontSize.value) });
+    render();
+  }
+
+  // ---------- Desktop menu commands ----------
+  function setPref(key, value) { prefs[key] = value; savePrefs(); render(); }
+  function handleMenu(msg) {
+    const { cmd, value } = msg || {};
+    const keepReader = ["theme", "auto-lookup", "prefer-file", "open-with", "settings"].includes(cmd);
+    if (!keepReader && window.BookReader.isOpen()) window.BookReader.close();
+    const commands = {
+      "add-folders": pickFolder,
+      "add-book": () => openDialog(null),
+      import: () => $("#import-file").click(),
+      "export-json": exportJson,
+      "export-csv": exportCsv,
+      "refresh-files": enqueueRefresh,
+      "retry-lookup": () => { const btn = document.querySelector('[data-act="retry"]'); if (btn) btn.click(); else toast("Every book has already been looked up."); },
+      sample: loadSamples,
+      "delete-all": clearAll,
+      find: () => { const el = $("#search"); el.focus(); el.select(); },
+      settings: openSettings,
+      view: () => setPref("view", value === "list" ? "list" : "grid"),
+      group: () => setPref("group", value),
+      sort: () => setPref("sort", value),
+      "auto-lookup": () => setPref("autoLookup", !!value),
+      "prefer-file": () => setPref("preferFileData", !!value),
+      "open-with": () => setPref("openWith", value === "system" ? "system" : "reader"),
+      theme: () => setPref("theme", ["light", "dark"].includes(value) ? value : "system"),
+    };
+    if (commands[cmd]) commands[cmd]();
   }
 
   // ---------- "Find online" picker in the edit dialog ----------
@@ -955,13 +1212,17 @@
       else toast("No ebook files found in that folder.");
     });
     $("#folders").addEventListener("click", onFoldersClick);
-    $("#folders").addEventListener("change", (e) => {
-      if (e.target.id === "auto-lookup") { prefs.autoLookup = e.target.checked; savePrefs(); }
-    });
     $("#progress-cancel").addEventListener("click", () => { if (currentJob) currentJob.cancelled = true; });
     $("#group").addEventListener("change", (e) => { prefs.group = e.target.value; savePrefs(); renderBooks(); });
     bindDragAndDrop();
     $("#books").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-read]");
+      if (chip) {
+        e.stopPropagation();
+        const b = books.find((x) => x.id === chip.dataset.read);
+        if (b) openBook(b);
+        return;
+      }
       const card = e.target.closest(".book");
       if (card) openDialog(books.find((b) => b.id === card.dataset.id));
     });
@@ -990,6 +1251,8 @@
     const menu = $(".menu");
     const actions = {
       "export-json": exportJson,
+      "refresh-files": enqueueRefresh,
+      settings: openSettings,
       "export-csv": exportCsv,
       import: () => $("#import-file").click(),
       sample: loadSamples,
@@ -1031,6 +1294,10 @@
       const loc = b && desktopLocation(b);
       if (loc) { const err = await desktop.showInFolder(loc.root, loc.relPath); if (err) toast(err); }
     });
+    $("#btn-read").addEventListener("click", () => {
+      const b = books.find((x) => x.id === editingId);
+      if (b) readBook(b);
+    });
     $("#btn-open-file").addEventListener("click", () => {
       const b = books.find((x) => x.id === editingId);
       if (b) openBookFile(b);
@@ -1044,7 +1311,7 @@
 
     // Keyboard shortcuts: "/" focuses search, "n" adds a book.
     document.addEventListener("keydown", (e) => {
-      if (dialog.open || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (dialog.open || settingsDialog.open || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
       if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
       else if (e.key === "n") { e.preventDefault(); openDialog(null); }
@@ -1060,6 +1327,21 @@
   }, true);
   if (desktop) document.documentElement.classList.add("is-desktop");
 
+  settingsForm.addEventListener("change", onSettingsChange);
+  settingsForm.addEventListener("submit", (e) => { e.preventDefault(); settingsDialog.close(); });
+  $$("[data-close]", settingsDialog).forEach((b) => b.addEventListener("click", () => settingsDialog.close()));
+  settingsDialog.addEventListener("click", (e) => {
+    if (e.target === settingsDialog) { settingsDialog.close(); return; }
+    const action = e.target.closest("[data-settings-action]");
+    if (!action) return;
+    if (action.dataset.settingsAction === "refresh-files") { settingsDialog.close(); enqueueRefresh(); }
+    else if (action.dataset.settingsAction === "data-folder" && desktop) desktop.openDataFolder();
+  });
+  if (desktop && desktop.onMenu) desktop.onMenu(handleMenu);
+
+  applyTheme();
   bind();
   render();
+  syncMenu();
+  loadCoverCache();
 })();
