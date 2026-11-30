@@ -91,3 +91,40 @@ test("groupBooks groups sorted books and puts the empty group last", () => {
   assert.deepEqual(L.groupBooks(books, "decade").map((g) => g.label), ["2000s", "1990s"]);
   assert.equal(L.groupBooks(books, "none")[0].books.length, 3);
 });
+
+test("findDuplicates groups by ISBN (10 vs 13), title+author, missing author and identical files", () => {
+  const books = [
+    { id: "a", title: "The Hobbit", author: "J. R. R. Tolkien", isbn: "0261102214", filePath: "x/hobbit.epub", format: "epub", fileSize: 500000, rating: 4 },
+    { id: "b", title: "Hobbit: or There and Back Again", author: "Tolkien, J.R.R.", status: "read" },
+    { id: "c", title: "The Hobbit (Illustrated)", author: "", tags: "gift" },
+    { id: "d", title: "Unrelated", author: "Someone", isbn: "9780261102217" }, // = 0261102214 as ISBN-13
+    { id: "e", title: "Dune", author: "Frank Herbert" },
+    { id: "f", title: "Dune Messiah", author: "Frank Herbert" },
+    { id: "g", title: "scan_0001", author: "", format: "pdf", fileSize: 123456 },
+    { id: "h", title: "The Art of Testing", author: "Ada Example", format: "pdf", fileSize: 123456 },
+    { id: "i", title: "1984", author: "George Orwell" },
+    { id: "j", title: "1984", author: "Someone Else" },
+  ].map((b) => L.normalizeBook(b));
+  const groups = L.findDuplicates(books);
+  const sets = groups.map((g) => g.ids.slice().sort().join(","));
+  assert.ok(sets.includes("a,b,c,d"), sets.join(" / "));
+  assert.ok(sets.includes("g,h"));
+  assert.equal(sets.length, 2, "Dune vs Dune Messiah and two different 1984s are not duplicates");
+  const hobbit = groups.find((g) => g.ids.includes("a"));
+  assert.equal(hobbit.ids[0], "a", "the copy with a file and rating is suggested first");
+  assert.deepEqual(hobbit.reasons.sort(), ["Same ISBN", "Same title and author"]);
+  assert.equal(L.findDuplicates(books, { ignored: [hobbit.signature] }).length, 1);
+});
+
+test("mergeDuplicateInto keeps the best rating/status and unions tags and notes", () => {
+  const keeper = L.normalizeBook({ id: "k", title: "Emma", rating: 3, status: "to-read", tags: "classic", notes: "mine" });
+  const other = L.normalizeBook({ id: "o", title: "Emma", rating: 5, status: "read", tags: "Classic, gift", notes: "lent to Sam", shelf: "Study", isbn: "9780141439587" });
+  const merged = L.mergeDuplicateInto(keeper, [other]);
+  assert.equal(merged.id, "k");
+  assert.equal(merged.rating, 5);
+  assert.equal(merged.status, "read");
+  assert.deepEqual(merged.tags, ["classic", "gift"]);
+  assert.equal(merged.notes, "mine\n\nlent to Sam");
+  assert.equal(merged.shelf, "Study");
+  assert.equal(merged.isbn, "9780141439587");
+});

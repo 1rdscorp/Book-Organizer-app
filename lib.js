@@ -192,6 +192,115 @@
     return groups;
   }
 
+  // ---------- Duplicates ----------
+  function toIsbn13(value) {
+    const s = normalizeIsbn(value);
+    if (s.length === 10 && isValidIsbn(s)) {
+      const core = "978" + s.slice(0, 9);
+      let sum = 0;
+      for (let i = 0; i < 12; i++) sum += Number(core[i]) * (i % 2 ? 3 : 1);
+      return core + ((10 - (sum % 10)) % 10);
+    }
+    return s.length === 13 && isValidIsbn(s) ? s : "";
+  }
+  /** "The Hobbit: or There and Back Again (Illustrated)" -> "hobbit" */
+  function duplicateTitleKey(title) {
+    let t = String(title || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const base = t.replace(/\s*[:([].*$/, "").replace(/\s+[-–—]\s+.*$/, "");
+    if (base.replace(/[^\p{L}\p{N}]/gu, "").length >= 2) t = base;
+    return t.replace(/^(the|a|an)\s+/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  }
+  function duplicateAuthorKey(author) {
+    const first = String(author || "").split(/,|&|;| and /i)[0];
+    const words = first.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\s]+/gu, " ").split(/\s+/).filter((w) => w.length > 1);
+    return words.pop() || "";
+  }
+  const STATUS_RANK = { "to-read": 0, reading: 1, read: 2 };
+  /** How much information/effort a copy carries; the best copy is suggested as the one to keep. */
+  function keepScore(b) {
+    return (b.filePath ? 4 : 0) + (b.cover ? 1 : 0) + (b.isbn ? 1 : 0) + (b.rating ? 2 : 0) + STATUS_RANK[b.status] +
+      (b.notes ? 2 : 0) + (b.tags.length ? 1 : 0) + (b.lookup === "matched" || b.metaSource === "file" ? 1 : 0);
+  }
+  const DUP_REASONS = { isbn: "Same ISBN", title: "Same title and author", file: "Same file type and size" };
+
+  /**
+   * Group books that are probably the same book. Returns [{ ids, books, reasons }],
+   * best copy first. `ignored` is a list of group signatures (sorted ids joined by "|")
+   * the user marked as "not duplicates".
+   */
+  function findDuplicates(books, { ignored = [] } = {}) {
+    const parent = books.map((_, i) => i);
+    const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    const reasonsOf = new Map();
+    const union = (a, b, why) => {
+      const ra = find(a), rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+      for (const i of [a, b]) {
+        if (!reasonsOf.has(i)) reasonsOf.set(i, new Set());
+        reasonsOf.get(i).add(why);
+      }
+    };
+    const firstByKey = new Map();
+    const link = (key, i, why) => {
+      if (firstByKey.has(key)) union(firstByKey.get(key), i, why);
+      else firstByKey.set(key, i);
+    };
+    const byTitle = new Map();
+    books.forEach((b, i) => {
+      const isbn = toIsbn13(b.isbn);
+      if (isbn) link("isbn:" + isbn, i, "isbn");
+      const tk = duplicateTitleKey(b.title);
+      if (tk.length >= 2) {
+        link("ta:" + tk + "|" + duplicateAuthorKey(b.author), i, "title");
+        if (!byTitle.has(tk)) byTitle.set(tk, []);
+        byTitle.get(tk).push(i);
+      }
+      if (b.format && b.fileSize >= 20000) link("file:" + b.format + "|" + b.fileSize, i, "file");
+    });
+    // A copy without an author matches any copy with the same title.
+    for (const list of byTitle.values()) {
+      const anon = list.filter((i) => !duplicateAuthorKey(books[i].author));
+      if (anon.length && list.length > 1) for (const i of list) if (i !== anon[0]) union(anon[0], i, "title");
+    }
+    const groups = new Map();
+    books.forEach((_, i) => {
+      const r = find(i);
+      if (!groups.has(r)) groups.set(r, []);
+      groups.get(r).push(i);
+    });
+    const skip = new Set(ignored);
+    const out = [];
+    for (const idx of groups.values()) {
+      if (idx.length < 2) continue;
+      const list = idx.map((i) => books[i]).sort((a, b) => keepScore(b) - keepScore(a));
+      const ids = list.map((b) => b.id);
+      const signature = ids.slice().sort().join("|");
+      if (skip.has(signature)) continue;
+      const reasons = new Set();
+      for (const i of idx) for (const r of reasonsOf.get(i) || []) reasons.add(r);
+      out.push({ ids, books: list, signature, reasons: Array.from(reasons).map((r) => DUP_REASONS[r]) });
+    }
+    return out.sort((a, b) => titleSortKey(a.books[0].title).localeCompare(titleSortKey(b.books[0].title)));
+  }
+
+  /** Fold what the user recorded on the other copies (rating, status, tags, notes…) into the copy being kept. */
+  function mergeDuplicateInto(keeper, others) {
+    const patch = { tags: keeper.tags.slice() };
+    let rating = keeper.rating, status = keeper.status;
+    const notes = keeper.notes ? [keeper.notes] : [];
+    for (const o of others) {
+      rating = Math.max(rating, o.rating || 0);
+      if (STATUS_RANK[o.status] > STATUS_RANK[status]) status = o.status;
+      for (const t of o.tags) if (!patch.tags.some((x) => x.toLowerCase() === t.toLowerCase())) patch.tags.push(t);
+      if (o.notes && !notes.some((n) => n.includes(o.notes))) notes.push(o.notes);
+      for (const k of ["isbn", "genre", "year", "pages", "publisher", "shelf", "cover"]) {
+        if (!keeper[k] && !patch[k] && o[k]) patch[k] = o[k];
+      }
+    }
+    Object.assign(patch, { rating, status, notes: notes.join("\n\n") });
+    return normalizeBook(patch, keeper);
+  }
+
   // ---------- CSV ----------
   const CSV_COLUMNS = ["title", "author", "isbn", "genre", "year", "pages", "publisher", "status", "rating", "shelf", "tags", "notes", "cover", "format", "filePath", "addedAt"];
 
@@ -291,6 +400,7 @@
   const api = {
     STATUSES, STATUS_LABELS, uid, normalizeIsbn, isValidIsbn, parseTags, normalizeBook,
     filterBooks, sortBooks, groupBooks, uniqueValues, stats, toCSV, parseCSV, mergeBooks, authorSortKey,
+    findDuplicates, mergeDuplicateInto, duplicateTitleKey, toIsbn13,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BookLib = api;

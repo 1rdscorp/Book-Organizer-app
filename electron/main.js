@@ -121,6 +121,11 @@ function registerIpc() {
     try { return (await fs.stat(resolveInside(root, relPath))).size; } catch { return null; }
   });
 
+  // Duplicates: the user can send a copy's file to the Recycle Bin (recoverable), never delete it outright.
+  ipcMain.handle("trash-file", async (_e, root, relPath) => {
+    try { await shell.trashItem(resolveInside(root, relPath)); return ""; } catch (err) { return err.message || "Could not move the file"; }
+  });
+
   ipcMain.handle("open-data-folder", () => shell.openPath(app.getPath("userData")));
 
   // The page reports its settings so menu checkmarks match; menu clicks are sent back as commands.
@@ -199,6 +204,7 @@ function buildMenu() {
       label: "&File",
       submenu: [
         { label: "Add Folders…", accelerator: "CmdOrCtrl+O", click: () => send("add-folders") },
+        { label: "Manage Folders…", click: () => send("folders") },
         { label: "Add Book…", accelerator: "CmdOrCtrl+N", click: () => send("add-book") },
         { type: "separator" },
         { label: "Import Library (JSON / CSV)…", accelerator: "CmdOrCtrl+I", click: () => send("import") },
@@ -225,6 +231,7 @@ function buildMenu() {
         { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" },
         { type: "separator" },
         { label: "Find Books…", accelerator: "CmdOrCtrl+F", click: () => send("find") },
+        { label: "Find Duplicates…", accelerator: "CmdOrCtrl+D", click: () => send("duplicates") },
         { type: "separator" },
         { label: "Delete All Books…", click: () => send("delete-all") },
       ],
@@ -249,6 +256,7 @@ function buildMenu() {
       label: "&Settings",
       submenu: [
         { label: "Preferences…", accelerator: "CmdOrCtrl+,", click: () => send("settings") },
+        { label: "Folders…", click: () => send("folders") },
         { type: "separator" },
         { label: "Use Title && Cover from the Book File", type: "checkbox", checked: menuState.preferFileData, click: (item) => send("prefer-file", item.checked) },
         { label: "Look Up Missing Details Online", type: "checkbox", checked: menuState.autoLookup, click: (item) => send("auto-lookup", item.checked) },
@@ -278,7 +286,7 @@ function buildMenu() {
           label: "Keyboard Shortcuts",
           click: () => dialog.showMessageBox({
             type: "info", title: "Keyboard shortcuts", message: "Keyboard shortcuts",
-            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library",
+            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library",
           }),
         },
         { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog and read your books and ebook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla)." }) },

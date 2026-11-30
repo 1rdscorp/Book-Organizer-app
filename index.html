@@ -25,6 +25,7 @@
           <button type="button" data-action="export-csv" role="menuitem">Export CSV</button>
           <button type="button" data-action="import" role="menuitem">Import JSON / CSV…</button>
           <button type="button" data-action="refresh-files" role="menuitem">Read titles &amp; covers from book files</button>
+          <button type="button" data-action="duplicates" role="menuitem">Find duplicates…</button>
           <button type="button" data-action="settings" role="menuitem">Settings…</button>
           <hr />
           <button type="button" data-action="sample" role="menuitem">Load sample books</button>
@@ -40,14 +41,13 @@
     <aside class="sidebar" aria-label="Filters and statistics">
       <section class="stats" id="stats"></section>
 
-      <section class="folders" id="folders" hidden></section>
-
       <section class="filters">
         <h2>Filter</h2>
         <div class="status-tabs" role="radiogroup" aria-label="Reading status" id="status-tabs"></div>
         <label>Genre <select id="filter-genre"><option value="">All genres</option></select></label>
         <label>Shelf / location <select id="filter-shelf"><option value="">All shelves</option></select></label>
         <label>Tag <select id="filter-tag"><option value="">All tags</option></select></label>
+        <label id="filter-folder-wrap" hidden>Folder <select id="filter-folder"><option value="">All folders</option></select></label>
         <label>Minimum rating
           <select id="filter-rating">
             <option value="0">Any</option>
@@ -55,6 +55,7 @@
             <option value="3">★ 3+</option><option value="4">★ 4+</option><option value="5">★ 5</option>
           </select>
         </label>
+        <label class="check-filter" id="filter-unmatched-wrap" hidden><input type="checkbox" id="filter-unmatched" /> <span id="filter-unmatched-label">Only books not found online</span></label>
         <button id="btn-reset" type="button" class="btn link">Reset filters</button>
       </section>
     </aside>
@@ -194,6 +195,7 @@
         <button type="button" id="reader-smaller" class="btn icon" title="Smaller (Ctrl −)" aria-label="Smaller text or zoom out">A−</button>
         <button type="button" id="reader-larger" class="btn icon" title="Larger (Ctrl +)" aria-label="Larger text or zoom in">A+</button>
         <button type="button" id="reader-theme" class="btn icon" aria-label="Change reading theme">Theme</button>
+        <button type="button" id="reader-fullscreen" class="btn icon" title="Full screen (F)" aria-label="Full screen">⛶ Full screen</button>
       </div>
     </header>
     <div id="reader-body" class="reader-body"></div>
@@ -207,6 +209,11 @@
         <button type="button" class="btn icon" data-close aria-label="Close">✕</button>
       </header>
       <div class="dialog-body settings-body">
+        <fieldset id="settings-folders">
+          <legend>Folders</legend>
+          <div id="folders" class="folders"></div>
+          <p class="hint-small">Your files never leave your computer. Only titles and authors are sent to Open Library / Google Books to find matches.</p>
+        </fieldset>
         <fieldset>
           <legend>Appearance</legend>
           <label>Theme
@@ -259,6 +266,22 @@
         <button type="submit" class="btn primary">Done</button>
       </footer>
     </form>
+  </dialog>
+
+  <!-- Duplicates -->
+  <dialog id="dup-dialog" class="wide" aria-labelledby="dup-title">
+    <div class="dialog-shell">
+      <header class="dialog-head">
+        <h2 id="dup-title">Duplicates</h2>
+        <button type="button" class="btn icon" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dialog-body" id="dup-body"></div>
+      <footer class="dialog-foot">
+        <label class="check desktop-only" id="dup-trash-wrap"><input type="checkbox" id="dup-trash" /> Also move the removed copies' files to the Recycle Bin</label>
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-close>Done</button>
+      </footer>
+    </div>
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>

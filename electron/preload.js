@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("desktop", {
   forgetFolder: (root) => ipcRenderer.invoke("forget-folder", root),
   fileSize: (root, relPath) => ipcRenderer.invoke("file-size", root, relPath),
   openDataFolder: () => ipcRenderer.invoke("open-data-folder"),
+  trashFile: (root, relPath) => ipcRenderer.invoke("trash-file", root, relPath),
   setMenuState: (state) => ipcRenderer.send("menu-state", state),
   onMenu: (callback) => {
     ipcRenderer.removeAllListeners("menu");

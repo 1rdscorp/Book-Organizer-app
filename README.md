@@ -31,16 +31,17 @@ upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for
 - **Titles from the files**: the app reads the title, author and ISBN embedded in EPUB and PDF files. Otherwise it reads them from the file name, understanding common patterns like `Author - Title`, `Title - Author`, `Last, First - Title`, `Title by Author`, `Title (Author)`, `Title (1999)`, ISBN-only names, and junk such as `[retail]` or `(z-lib.org)`.
 - **Titles and covers from the internet**: each book is matched on [Open Library](https://openlibrary.org), with [Google Books](https://books.google.com) as a fallback. This fills in the proper title, author, cover picture, original publication year, ISBN, page count and genre. Books that can't be matched are flagged under **Folders → "N not found online — review"**. For any book, **🔎 Find title & cover online** in the edit dialog lets you pick the right edition from a list of matches with covers.
 - **Automatic sorting**: every book is assigned a genre (Fantasy, Science fiction, Mystery, History, Computers & programming, …), and the library is grouped by genre. Genre folders you already use (e.g. `Books/Fantasy/…`) take priority, and author-named folders help identify the author. Use **Group** to regroup by author, folder, file type, status, shelf or decade.
-- **Folders panel**: filter by folder, **⟳ rescan** a folder to pick up new files (already-imported files are skipped), or remove a folder's books from the library. Files on disk are never moved, renamed or deleted.
+- **Folders** live in **Settings → Folders** (*File → Manage Folders…* in the desktop app). **Show** a folder's books, **⟳ Rescan** it to pick up new files (already-imported files are skipped), or **Remove** its books from the library. Use the **Folder** filter in the sidebar to browse one folder. Files on disk are never moved, renamed or deleted here.
 - **Open file**: open a book's file straight from its edit dialog. In Chrome and Edge this keeps working after a reload, because the browser remembers folder access. In other browsers it works until the page is reloaded, after which you re-add the folder.
 - If you already cataloged a printed copy of a book, its ebook is attached to that entry instead of creating a duplicate.
 
 ### Built-in reader
 - Read **EPUB, PDF, FB2 and CBZ** books inside the app. Click **📖 Read** on a book's cover, or in its details.
 - The table of contents comes from the book (PDF bookmarks for PDFs), and links inside the book work.
-- Light, sepia and dark reading themes, adjustable text size (or zoom for PDFs and comics), and a serif or sans-serif font.
+- Light, sepia and dark reading themes that recolor the pages themselves (PDF page backgrounds and text included) as well as the toolbar. Adjustable text size (or zoom for PDFs and comics), and a serif or sans-serif font.
+- **Full screen** (`⛶` button or the `F` key): the toolbar slides away while you read and comes back when you move the mouse. `Esc` leaves full screen.
 - Your place is remembered for every book ("Continue reading · 67%").
-- Keys: `←`/`→` for the previous/next section or page, `Ctrl +`/`Ctrl −` for text size, and `Esc` to go back to the library.
+- Keys: `←`/`→` for the previous/next section or page, `Ctrl +`/`Ctrl −` for text size, `F` for full screen, and `Esc` to go back to the library.
 - Books are shown in an isolated frame where scripts can't run. Other formats (MOBI, AZW3, DjVu, CBR…) open in your default ebook app.
 - **Settings → Open books in** can switch to always using your default app instead.
 
@@ -55,8 +56,22 @@ upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for
 - **File → Read Titles & Covers from Book Files** re-reads every file. Use it for books that were imported before this feature existed.
 - Cover thumbnails are stored locally (IndexedDB), not in your library file.
 
+### Find duplicates
+**Edit → Find Duplicates…** (`Ctrl+D`), or **⋯ → Find duplicates…** in the browser, groups books that are probably the same.
+
+**What counts as a duplicate:**
+- the same ISBN (ISBN-10 and ISBN-13 are treated as equal),
+- the same title and author (subtitles and "The/A" are ignored, and a copy with no author matches any copy with the same title),
+- an identical file (same type and size).
+
+**For each group:**
+- The app suggests the best copy to keep.
+- **Keep this one** removes the other copies and merges what you recorded on them into the kept copy: the best rating and reading status, tags and notes.
+- **Not duplicates** hides the group for good.
+- In the desktop app you can also tick **Move the removed copies' files to the Recycle Bin**. You can restore them from the Recycle Bin.
+
 ### Settings
-Theme (same as Windows / light / dark), title & cover source, online lookups, how books open, and reading theme, font and text size. Open it from **Settings → Preferences…** in the desktop app, or **⋯ → Settings…** in the browser.
+Folders, theme (same as Windows / light / dark), title & cover source, online lookups, how books open, and reading theme, font and text size. Open it from **Settings → Preferences…** in the desktop app, or **⋯ → Settings…** in the browser.
 
 ### Catalog
 
