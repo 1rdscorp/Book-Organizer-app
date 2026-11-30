@@ -1,9 +1,9 @@
 {
   "name": "book-organizer",
   "productName": "Book Organizer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Catalog your books and ebook folders, with titles and covers from the internet.",
+  "description": "Catalog and read your books and ebook folders, with titles and covers from the files and the internet.",
   "author": "Book Organizer",
   "license": "UNLICENSED",
   "main": "electron/main.js",
@@ -12,11 +12,14 @@
     "app": "electron .",
     "test": "node --test",
     "dist:win": "electron-builder --win dir portable --x64 --publish never && node scripts/make-installer.js",
-    "dist:installer": "node scripts/make-installer.js"
+    "dist:installer": "node scripts/make-installer.js",
+    "vendor:pdfjs": "node scripts/vendor-pdfjs.js"
   },
   "devDependencies": {
     "electron": "45.3.2",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.28.2",
+    "pdfjs-dist": "^6.5.438"
   },
   "build": {
     "appId": "com.bookorganizer.app",
@@ -32,6 +35,8 @@
       "app.js",
       "lib.js",
       "scanner.js",
+      "vendor/**",
+      "reader.js",
       "electron/**",
       "build/icon.png",
       "package.json"

@@ -332,3 +332,75 @@ select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
   .toolbar-right label.inline { gap: 4px; flex: 1 1 0; min-width: 0; }
   .toolbar-right label.inline select { flex: 1; min-width: 0; padding: 6px 8px; }
 }
+
+/* ---------- Forced theme (Settings → Theme) ---------- */
+:root[data-theme="dark"] {
+  --bg: #1b1917; --surface: #25221f; --surface-2: #2f2b27; --text: #ede7df; --muted: #a99f93;
+  --border: #3d3833; --accent: #e09a6f; --accent-text: #1b1917; --danger: #ff8a80;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 14px rgba(0, 0, 0, .3);
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #f6f3ee; --surface: #ffffff; --surface-2: #efebe4; --text: #2a2622; --muted: #6f675e;
+  --border: #ddd6cb; --accent: #8a4b2a; --accent-text: #ffffff; --danger: #b3261e;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 4px 14px rgba(0, 0, 0, .06);
+  color-scheme: light;
+}
+
+/* ---------- Read button on covers ---------- */
+.book { position: relative; }
+.cover .read-chip {
+  position: absolute; left: 8px; bottom: 8px; z-index: 2; font-size: 12px; font-weight: 700;
+  background: rgba(0, 0, 0, .7); color: #fff; border: 0; border-radius: 999px; padding: 4px 10px;
+  cursor: pointer; opacity: 0; transition: opacity .15s;
+}
+.book:hover .read-chip, .book:focus-within .read-chip, .read-chip:focus-visible { opacity: 1; }
+@media (hover: none) { .cover .read-chip { opacity: 1; } }
+.read-chip .pct { font-weight: 400; opacity: .85; margin-left: 4px; }
+.books.list .cover .read-chip { display: none; }
+
+/* ---------- Reader ---------- */
+body.reading { overflow: hidden; }
+.reader {
+  position: fixed; inset: 0; z-index: 150; display: flex; flex-direction: column;
+  background: var(--surface); color: var(--text);
+}
+.reader-bar {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border);
+  background: var(--surface); flex-wrap: wrap;
+}
+.reader-title { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.reader-title strong, .reader-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reader-title span { font-size: 12px; color: var(--muted); }
+#reader-toc { width: auto; max-width: 260px; flex: 0 1 260px; padding: 6px 8px; }
+.reader-nav, .reader-tools { display: flex; align-items: center; gap: 6px; }
+.reader-pos { font-size: 13px; color: var(--muted); min-width: 120px; text-align: center; white-space: nowrap; }
+.reader-body { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+.reader-frame { border: 0; width: 100%; height: 100%; display: block; }
+.reader-msg { max-width: 520px; margin: 60px auto; padding: 0 20px; text-align: center; color: var(--muted); }
+.reader-msg strong { color: var(--text); }
+.reader-pages { height: 100%; overflow: auto; padding: 16px 12px 40px; display: flex; flex-direction: column; align-items: center; gap: 14px; outline: none; }
+.reader-page {
+  position: relative; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); flex: none;
+  display: flex; align-items: center; justify-content: center; max-width: none;
+}
+.reader-page canvas, .reader-page img { display: block; width: 100%; height: auto; }
+.reader-page-num { color: #999; font-size: 13px; }
+.reader[data-reader-theme="dark"] .reader-page { background: #2a2826; }
+.reader[data-reader-theme="dark"] .reader-page canvas { filter: invert(.88) hue-rotate(180deg); }
+@media (max-width: 700px) {
+  .reader-bar { gap: 6px; }
+  #reader-toc { order: 5; flex: 1 1 100%; max-width: none; }
+  .reader-pos { min-width: 0; }
+}
+
+/* ---------- Settings ---------- */
+.settings-body fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px 14px; margin: 0 0 14px; display: flex; flex-direction: column; gap: 12px; }
+.settings-body legend { font-weight: 600; padding: 0 6px; color: var(--text); }
+.settings-body label.check { flex-direction: row; align-items: flex-start; gap: 10px; color: var(--text); font-size: 14px; }
+.settings-body label.check input { width: auto; margin-top: 3px; }
+.settings-body small { color: var(--muted); font-size: 12px; }
+.settings-body .btn { align-self: flex-start; }
+.settings-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+html:not(.is-desktop) .desktop-only { display: none; }
+@media (max-width: 600px) { .settings-row { grid-template-columns: 1fr; } }
