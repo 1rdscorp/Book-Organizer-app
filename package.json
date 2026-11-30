@@ -1,0 +1,10 @@
+{
+  "name": "book-organizer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A dependency-free web app for cataloging your book collection.",
+  "scripts": {
+    "start": "npx --yes http-server -p 8080 -c-1 .",
+    "test": "node --test"
+  }
+}
