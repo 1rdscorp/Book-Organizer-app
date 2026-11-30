@@ -78,3 +78,16 @@ test("stats", () => {
   assert.equal(s.avgRating, 3);
   assert.deepEqual(s.topGenres, [["G", 2]]);
 });
+
+test("groupBooks groups sorted books and puts the empty group last", () => {
+  const books = [
+    { title: "A", author: "Ann Zed", genre: "Fantasy", filePath: "Lib/Fantasy/a.epub", format: "epub", year: 1999 },
+    { title: "B", author: "Bob Young", genre: "", year: 2004 },
+    { title: "C", author: "Cy Adams", genre: "Mystery", filePath: "Lib/c.pdf", format: "pdf", year: 1991 },
+  ].map((b) => L.normalizeBook(b));
+  assert.deepEqual(L.groupBooks(books, "genre").map((g) => [g.label, g.books.length]), [["Fantasy", 1], ["Mystery", 1], ["No genre", 1]]);
+  assert.deepEqual(L.groupBooks(books, "author").map((g) => g.label), ["Cy Adams", "Bob Young", "Ann Zed"]);
+  assert.deepEqual(L.groupBooks(books, "folder").map((g) => g.label), ["Lib", "Lib / Fantasy", "Not from a folder"]);
+  assert.deepEqual(L.groupBooks(books, "decade").map((g) => g.label), ["2000s", "1990s"]);
+  assert.equal(L.groupBooks(books, "none")[0].books.length, 3);
+});

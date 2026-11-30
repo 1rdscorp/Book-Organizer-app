@@ -15,6 +15,7 @@
       <input id="search" type="search" placeholder="Search title, author, ISBN, tags, notes…" aria-label="Search books" autocomplete="off" />
     </div>
     <div class="topbar-actions">
+      <button id="btn-folders" class="btn" type="button" title="Import ebook files from folders on your computer">📁 Add folders</button>
       <button id="btn-add" class="btn primary" type="button">+ Add book</button>
       <details class="menu">
         <summary class="btn" aria-label="Import and export">⋯</summary>
@@ -28,12 +29,15 @@
         </div>
       </details>
       <input id="import-file" type="file" accept=".json,.csv,application/json,text/csv" hidden />
+      <input id="folder-input" type="file" webkitdirectory directory multiple hidden />
     </div>
   </header>
 
   <div class="layout">
     <aside class="sidebar" aria-label="Filters and statistics">
       <section class="stats" id="stats"></section>
+
+      <section class="folders" id="folders" hidden></section>
 
       <section class="filters">
         <h2>Filter</h2>
@@ -56,6 +60,18 @@
       <div class="toolbar">
         <p id="result-count" class="muted" aria-live="polite"></p>
         <div class="toolbar-right">
+          <label class="inline">Group
+            <select id="group">
+              <option value="none">None</option>
+              <option value="genre">Genre</option>
+              <option value="author">Author</option>
+              <option value="folder">Folder</option>
+              <option value="format">File type</option>
+              <option value="status">Status</option>
+              <option value="shelf">Shelf</option>
+              <option value="decade">Decade</option>
+            </select>
+          </label>
           <label class="inline">Sort
             <select id="sort">
               <option value="added">Recently added</option>
@@ -94,6 +110,18 @@
           <button type="button" id="btn-lookup" class="btn">Look up</button>
         </div>
         <p id="lookup-status" class="hint" aria-live="polite"></p>
+
+        <div class="online-row">
+          <button type="button" id="btn-find-online" class="btn">🔎 Find title &amp; cover online</button>
+          <span class="hint">Searches Open Library and Google Books using the title, author or ISBN.</span>
+        </div>
+        <div id="candidates" class="candidates" hidden></div>
+
+        <div id="file-row" class="file-row" hidden>
+          <span class="badge format" id="file-format"></span>
+          <code id="file-path"></code>
+          <button type="button" id="btn-open-file" class="btn">Open file</button>
+        </div>
 
         <div class="form-grid">
           <label class="span-2"><span>Title <span class="req" aria-hidden="true">*</span></span>
@@ -136,9 +164,20 @@
     </form>
   </dialog>
 
+  <div id="progress" class="progress" role="status" aria-live="polite" hidden>
+    <div class="progress-text" id="progress-text"></div>
+    <div class="progress-bar"><i id="progress-fill"></i></div>
+    <button type="button" id="progress-cancel" class="btn link">Stop</button>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div>📁 Drop folders or ebook files to add them</div>
+  </div>
+
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="lib.js"></script>
+  <script src="scanner.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

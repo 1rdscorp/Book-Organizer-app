@@ -9,7 +9,9 @@
   const FIELDS = [
     "title", "author", "isbn", "genre", "year", "pages", "publisher",
     "status", "rating", "shelf", "tags", "notes", "cover", "addedAt", "updatedAt", "id",
+    "format", "filePath", "folderId", "fileSize", "lookup", "metaSource",
   ];
+  const LOOKUP_STATES = ["", "pending", "matched", "unmatched"];
 
   function uid() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -74,6 +76,13 @@
       tags: parseTags(b.tags),
       notes: String(b.notes || ""),
       cover: /^https?:\/\//i.test(String(b.cover || "")) ? String(b.cover) : "",
+      // Fields for books imported from folders on the user's computer.
+      format: String(b.format || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8),
+      filePath: String(b.filePath || ""),
+      folderId: b.folderId ? String(b.folderId) : "",
+      fileSize: toInt(b.fileSize, 0, Number.MAX_SAFE_INTEGER),
+      lookup: LOOKUP_STATES.includes(b.lookup) ? b.lookup : "",
+      metaSource: String(b.metaSource || ""),
       addedAt: b.addedAt || now,
       updatedAt: existing ? now : b.updatedAt || now,
     };
@@ -99,8 +108,10 @@
       if (o.shelf && b.shelf !== o.shelf) return false;
       if (o.tag && !b.tags.includes(o.tag)) return false;
       if (o.minRating && b.rating < o.minRating) return false;
+      if (o.folderId && b.folderId !== o.folderId) return false;
+      if (o.unmatched && b.lookup !== "unmatched") return false;
       if (!terms.length) return true;
-      const hay = [b.title, b.author, b.isbn, b.genre, b.publisher, b.shelf, b.notes, b.tags.join(" "), b.year]
+      const hay = [b.title, b.author, b.isbn, b.genre, b.publisher, b.shelf, b.notes, b.tags.join(" "), b.year, b.format, b.filePath]
         .join(" ")
         .toLowerCase();
       return terms.every((t) => hay.includes(t));
@@ -151,8 +162,38 @@
     };
   }
 
+  // ---------- Grouping ("auto-sort" view) ----------
+  const GROUPERS = {
+    genre: { key: (b) => b.genre, empty: "No genre" },
+    author: { key: (b) => String(b.author || "").split(",")[0].trim(), empty: "Unknown author", sortKey: (k) => authorSortKey(k) },
+    folder: { key: (b) => (b.filePath ? b.filePath.split("/").slice(0, -1).join(" / ") : ""), empty: "Not from a folder" },
+    format: { key: (b) => (b.format ? b.format.toUpperCase() : ""), empty: "Physical / no file" },
+    status: { key: (b) => STATUS_LABELS[b.status], order: ["Reading", "To read", "Read"] },
+    shelf: { key: (b) => b.shelf, empty: "No shelf" },
+    decade: { key: (b) => (b.year ? Math.floor(b.year / 10) * 10 + "s" : ""), empty: "Unknown year", sortKey: (k) => -parseInt(k, 10) },
+  };
+
+  /** Split an already-sorted list into labelled groups. Returns [{ label, books }]. */
+  function groupBooks(books, by) {
+    const g = GROUPERS[by];
+    if (!g) return [{ label: "", books }];
+    const map = new Map();
+    for (const b of books) {
+      const k = g.key(b) || "";
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(b);
+    }
+    const keys = Array.from(map.keys()).filter(Boolean);
+    if (g.order) keys.sort((a, b) => g.order.indexOf(a) - g.order.indexOf(b));
+    else if (g.sortKey) keys.sort((a, b) => { const x = g.sortKey(a), y = g.sortKey(b); return typeof x === "number" ? x - y : String(x).localeCompare(String(y)); });
+    else keys.sort((a, b) => a.localeCompare(b));
+    const groups = keys.map((k) => ({ label: k, books: map.get(k) }));
+    if (map.has("")) groups.push({ label: g.empty, books: map.get(""), empty: true });
+    return groups;
+  }
+
   // ---------- CSV ----------
-  const CSV_COLUMNS = ["title", "author", "isbn", "genre", "year", "pages", "publisher", "status", "rating", "shelf", "tags", "notes", "cover", "addedAt"];
+  const CSV_COLUMNS = ["title", "author", "isbn", "genre", "year", "pages", "publisher", "status", "rating", "shelf", "tags", "notes", "cover", "format", "filePath", "addedAt"];
 
   function csvEscape(value) {
     const s = value == null ? "" : String(value);
@@ -249,7 +290,7 @@
 
   const api = {
     STATUSES, STATUS_LABELS, uid, normalizeIsbn, isValidIsbn, parseTags, normalizeBook,
-    filterBooks, sortBooks, uniqueValues, stats, toCSV, parseCSV, mergeBooks,
+    filterBooks, sortBooks, groupBooks, uniqueValues, stats, toCSV, parseCSV, mergeBooks, authorSortKey,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BookLib = api;
