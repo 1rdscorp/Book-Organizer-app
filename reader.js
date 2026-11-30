@@ -140,14 +140,45 @@
     root: $("#reader"), body: $("#reader-body"), title: $("#reader-book-title"), author: $("#reader-book-author"),
     toc: $("#reader-toc"), pos: $("#reader-pos"), prev: $("#reader-prev"), next: $("#reader-next"),
     smaller: $("#reader-smaller"), larger: $("#reader-larger"), theme: $("#reader-theme"), close: $("#reader-close"),
+    fullscreen: $("#reader-fullscreen"),
   });
 
+  /** The whole reader (toolbar, margins, pages) takes the reading theme's colours; see .reader[data-reader-theme] in styles.css. */
   function applyChrome() {
     const u = ui();
     u.root.dataset.readerTheme = settings.theme;
-    const t = THEMES[settings.theme];
-    u.body.style.background = t.bg;
-    u.theme.title = `Theme: ${settings.theme} (click to change)`;
+    const name = settings.theme[0].toUpperCase() + settings.theme.slice(1);
+    u.theme.textContent = name;
+    u.theme.title = `Reading theme: ${name} (click to change)`;
+  }
+
+  // ---------- Full screen ----------
+  const isFullscreen = () => !!document.fullscreenElement && document.fullscreenElement === ui().root;
+  function toggleFullscreen() {
+    const root = ui().root;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
+  }
+  let barTimer = null;
+  /** In full screen the toolbar slides away after a moment and comes back when the mouse moves. */
+  function showBar() {
+    const root = ui().root;
+    root.classList.remove("bar-hidden");
+    clearTimeout(barTimer);
+    if (!isFullscreen()) return;
+    barTimer = setTimeout(() => {
+      const bar = root.querySelector(".reader-bar");
+      // Stay visible while the pointer is on the toolbar or someone is using it from the keyboard.
+      if (isFullscreen() && !bar.matches(":hover") && !bar.querySelector(":focus-visible")) root.classList.add("bar-hidden");
+    }, 2500);
+  }
+  function onFullscreenChange() {
+    const u = ui();
+    const on = isFullscreen();
+    u.root.classList.toggle("is-fullscreen", on);
+    u.fullscreen.textContent = on ? "⛶ Exit full screen" : "⛶ Full screen";
+    u.fullscreen.setAttribute("aria-pressed", String(on));
+    showBar();
   }
 
   function setPosition(text) { ui().pos.textContent = text; }
@@ -168,7 +199,13 @@
   function onKey(e) {
     if (!current) return;
     if (e.defaultPrevented) return;
-    if (e.key === "Escape") { e.preventDefault(); close(); }
+    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test((e.target && e.target.tagName) || "");
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else close();
+    }
+    else if ((e.key === "f" || e.key === "F") && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); toggleFullscreen(); }
     else if (e.key === "ArrowRight" && !e.altKey) { e.preventDefault(); current.next(); }
     else if (e.key === "ArrowLeft" && !e.altKey) { e.preventDefault(); current.prev(); }
     else if ((e.ctrlKey || e.metaKey) && (e.key === "+" || e.key === "=")) { e.preventDefault(); bigger(1); }
@@ -194,6 +231,9 @@
       const order = ["light", "sepia", "dark"];
       setSettings({ theme: order[(order.indexOf(settings.theme) + 1) % order.length] });
     });
+    u.fullscreen.addEventListener("click", toggleFullscreen);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    u.root.addEventListener("mousemove", showBar);
     document.addEventListener("keydown", onKey);
   }
 
@@ -239,6 +279,7 @@
     try { session.destroy && session.destroy(); } catch { /* ignore */ }
     for (const fn of session.cleanups) { try { fn(); } catch { /* ignore */ } }
     const u = ui();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     u.root.hidden = true;
     u.body.innerHTML = "";
     document.body.classList.remove("reading");
@@ -291,6 +332,7 @@
           else if (onLink) onLink(href, doc);
         });
         doc.addEventListener("keydown", onKey);
+        doc.addEventListener("mousemove", showBar);
         if (onScroll) frame.contentWindow.addEventListener("scroll", throttle(onScroll, 400));
         resolve(frame);
       }, { once: true });
@@ -665,7 +707,10 @@
         canvas.width = Math.ceil(viewport.width);
         canvas.height = Math.ceil(viewport.height);
         canvas.style.width = "100%";
-        await page.render({ canvas, viewport }).promise;
+        // Sepia/dark: PDF.js recolours the page background and text to the reading theme (pictures keep their colours).
+        const t = THEMES[settings.theme];
+        const pageColors = settings.theme === "light" ? null : { background: t.bg, foreground: t.fg };
+        await page.render({ canvas, viewport, ...(pageColors ? { pageColors } : {}) }).promise;
         el.dataset.aspect = String(base.height / base.width);
         el.dataset.loaded = "1";
         el.style.height = "auto";

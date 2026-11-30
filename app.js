@@ -104,6 +104,9 @@
   let toastTimer;
   function toast(msg, action) {
     const el = $("#toast");
+    // A modal dialog makes the rest of the page inert, so show the toast inside it (keeps "Undo" clickable).
+    const host = document.querySelector("dialog[open]") || document.body;
+    if (el.parentElement !== host) host.appendChild(el);
     el.innerHTML = `<span>${esc(msg)}</span>`;
     if (action) {
       const btn = document.createElement("button");
@@ -181,6 +184,18 @@
     fillSelect($("#filter-shelf"), shelves, "All shelves", prefs.shelf);
     fillSelect($("#filter-tag"), tags, "All tags", prefs.tag);
     $("#filter-rating").value = String(prefs.minRating || 0);
+    // Folder filter (replaces clicking a folder in the old sidebar panel).
+    if (prefs.folderId && !folders.some((f) => f.id === prefs.folderId)) prefs.folderId = "";
+    const counts = {};
+    for (const b of books) if (b.folderId) counts[b.folderId] = (counts[b.folderId] || 0) + 1;
+    $("#filter-folder-wrap").hidden = !folders.length;
+    $("#filter-folder").innerHTML = `<option value="">All folders</option>` +
+      folders.map((f) => `<option value="${esc(f.id)}"${f.id === prefs.folderId ? " selected" : ""}>${esc(f.name)} (${counts[f.id] || 0})</option>`).join("");
+    const unmatched = books.filter((b) => b.lookup === "unmatched").length;
+    if (prefs.unmatched && !unmatched) prefs.unmatched = false;
+    $("#filter-unmatched-wrap").hidden = !unmatched;
+    $("#filter-unmatched").checked = !!prefs.unmatched;
+    $("#filter-unmatched-label").textContent = `Only books not found online (${unmatched})`;
     $("#genre-list").innerHTML = genres.map((g) => `<option value="${esc(g)}">`).join("");
     $("#shelf-list").innerHTML = shelves.map((s) => `<option value="${esc(s)}">`).join("");
   }
@@ -834,32 +849,26 @@
   }
 
   // ---------- Folder sidebar ----------
+  /** The folder list shown in Settings → Folders. */
   function renderFolders() {
     const el = $("#folders");
     const unmatched = books.filter((b) => b.lookup === "unmatched").length;
-    if (prefs.unmatched && !unmatched) prefs.unmatched = false;
-    if (prefs.folderId && !folders.some((f) => f.id === prefs.folderId)) prefs.folderId = "";
-    if (!folders.length && !unmatched) { el.hidden = true; return; }
-    el.hidden = false;
     const counts = {};
     for (const b of books) if (b.folderId) counts[b.folderId] = (counts[b.folderId] || 0) + 1;
     el.innerHTML = `
-      <h2>Folders</h2>
-      <ul>${folders.map((f) => `
-        <li class="folder-item${prefs.folderId === f.id ? " active" : ""}" data-folder="${esc(f.id)}">
-          <button type="button" class="folder-name" data-act="filter" title="Show only books from ${esc(f.name)}">📁 ${esc(f.name)}</button>
-          <span class="n">${counts[f.id] || 0}</span>
-          <button type="button" class="icon-btn" data-act="rescan" title="Look for new books in this folder" aria-label="Rescan ${esc(f.name)}">⟳</button>
-          <button type="button" class="icon-btn" data-act="remove" title="Remove this folder's books from the library" aria-label="Remove ${esc(f.name)}">✕</button>
-        </li>`).join("")}
-      </ul>
+      ${folders.length ? `<ul>${folders.map((f) => `
+        <li class="folder-item" data-folder="${esc(f.id)}">
+          <span class="folder-name" title="${esc(f.path || f.name)}">📁 ${esc(f.name)}${f.path ? `<small>${esc(f.path)}</small>` : ""}</span>
+          <span class="n">${counts[f.id] || 0} book${counts[f.id] === 1 ? "" : "s"}</span>
+          <button type="button" class="btn" data-act="filter" title="Show only this folder's books">Show</button>
+          <button type="button" class="btn" data-act="rescan" title="Look for new books in this folder">⟳ Rescan</button>
+          <button type="button" class="btn danger" data-act="remove" title="Remove this folder's books from the library">Remove</button>
+        </li>`).join("")}</ul>` : `<p class="hint-small">No folders yet. Add a folder of ebooks and the app will catalog everything in it.</p>`}
       <div class="folder-tools">
-        <button type="button" class="btn link" data-act="add">+ Add another folder</button>
+        <button type="button" class="btn primary" data-act="add">📁 Add folder…</button>
         ${unmatched ? `
-          <button type="button" class="btn link" data-act="unmatched">${prefs.unmatched ? "Show all books" : `${unmatched} not found online — review`}</button>
-          <button type="button" class="btn link" data-act="retry">Retry online lookup</button>` : ""}
-        <button type="button" class="btn link" data-act="settings">⚙ Settings</button>
-        <p class="hint-small">Your files never leave your computer. Only titles and authors are sent to Open Library / Google Books to find matches.</p>
+          <button type="button" class="btn" data-act="unmatched">Show the ${unmatched} book${unmatched === 1 ? "" : "s"} not found online</button>
+          <button type="button" class="btn" data-act="retry">Retry online lookup</button>` : ""}
       </div>`;
   }
 
@@ -871,13 +880,17 @@
     switch (btn.dataset.act) {
       case "add": pickFolder(); break;
       case "filter":
-        prefs.folderId = prefs.folderId === folder.id ? "" : folder.id;
+        Object.assign(prefs, { folderId: folder.id, unmatched: false });
         savePrefs(); render();
+        settingsDialog.close();
         break;
       case "rescan": rescanFolder(folder); break;
       case "remove": removeFolder(folder); break;
-      case "settings": openSettings(); break;
-      case "unmatched": prefs.unmatched = !prefs.unmatched; savePrefs(); render(); break;
+      case "unmatched":
+        prefs.unmatched = true;
+        savePrefs(); render();
+        settingsDialog.close();
+        break;
       case "retry": {
         if (currentJob) { toast("Please wait for the current import to finish."); break; }
         const ids = books.filter((b) => b.lookup === "unmatched").map((b) => b.id);
@@ -1040,7 +1053,7 @@
   // ---------- Settings ----------
   const settingsDialog = $("#settings-dialog");
   const settingsForm = $("#settings-form");
-  function openSettings() {
+  function openSettings(section) {
     const f = settingsForm.elements;
     const rs = window.BookReader.getSettings();
     f.theme.value = prefs.theme;
@@ -1051,7 +1064,11 @@
     f.readerFont.value = rs.font;
     const sizes = Array.from(f.readerFontSize.options).map((o) => Number(o.value));
     f.readerFontSize.value = String(sizes.reduce((a, b) => (Math.abs(b - rs.fontSize) < Math.abs(a - rs.fontSize) ? b : a)));
+    renderFolders();
     if (!settingsDialog.open) settingsDialog.showModal();
+    const target = section && document.getElementById("settings-" + section);
+    if (target) target.scrollIntoView({ block: "start" });
+    else settingsDialog.querySelector(".dialog-body").scrollTop = 0;
   }
   function onSettingsChange() {
     const f = settingsForm.elements;
@@ -1066,11 +1083,112 @@
     render();
   }
 
+  // ---------- Duplicates ----------
+  const dupDialog = $("#dup-dialog");
+  let dupGroups = [];
+  const IGNORED_DUPES_KEY = "book-organizer:not-duplicates";
+  const ignoredDupes = () => { try { return JSON.parse(storageGet(IGNORED_DUPES_KEY)) || []; } catch { return []; } };
+  const formatSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n ? n + " B" : "");
+
+  function openDuplicates() {
+    if (window.BookReader.isOpen()) window.BookReader.close();
+    renderDuplicates();
+    if (!dupDialog.open) dupDialog.showModal();
+  }
+  function renderDuplicates() {
+    dupGroups = L.findDuplicates(books, { ignored: ignoredDupes() });
+    const body = $("#dup-body");
+    $("#dup-title").textContent = dupGroups.length ? `Duplicates (${dupGroups.length} group${dupGroups.length === 1 ? "" : "s"})` : "Duplicates";
+    if (!dupGroups.length) {
+      body.innerHTML = `<div class="dup-empty"><h3>No duplicates found 🎉</h3><p>Books count as duplicates when they share an ISBN, the same title and author, or an identical file.</p></div>`;
+      return;
+    }
+    body.innerHTML = `<p class="hint">Keep the best copy of each book. What you recorded on the other copies — rating, status, tags and notes — is merged into the one you keep. Removing a copy only removes it from your library${desktop ? " unless you tick the Recycle Bin option below" : ""}.</p>` +
+      dupGroups.map((g, gi) => `
+      <section class="dup-group" data-group="${gi}">
+        <header>
+          <strong>${esc(g.books[0].title)}</strong>
+          <span class="dup-why">${esc(g.reasons.join(" · "))}</span>
+          <button type="button" class="btn link" data-dup="ignore">Not duplicates</button>
+        </header>
+        <div class="dup-items">${g.books.map((b, bi) => {
+          const local = coverUrls.get(b.id);
+          const img = local || b.cover;
+          const meta = [b.format ? b.format.toUpperCase() : "No file", formatSize(b.fileSize), b.year, L.STATUS_LABELS[b.status], b.rating ? "★".repeat(b.rating) : ""].filter(Boolean).join(" · ");
+          return `
+          <div class="dup-item${bi === 0 ? " best" : ""}" data-id="${esc(b.id)}">
+            <div class="dup-thumb" style="--hue:${hueFor(b.title + b.author)}">${img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer" data-cover />` : ""}</div>
+            <div class="dup-info">
+              <strong>${esc(b.title)}</strong>
+              <span>${esc(b.author || "Unknown author")}</span>
+              <span class="muted">${esc(meta)}</span>
+              ${b.filePath ? `<code title="${esc(b.filePath)}">${esc(b.filePath)}</code>` : ""}
+              ${bi === 0 ? `<span class="dup-best">Suggested to keep</span>` : ""}
+            </div>
+            <div class="dup-actions">
+              <button type="button" class="btn${bi === 0 ? " primary" : ""}" data-dup="keep">Keep this one</button>
+              <button type="button" class="btn danger" data-dup="remove">Remove</button>
+            </div>
+          </div>`;
+        }).join("")}</div>
+      </section>`).join("");
+  }
+
+  /** Remove the given copies (optionally sending their files to the Recycle Bin), merging their data into `keeperId`. */
+  async function removeDuplicateCopies(group, removeIds, keeperId) {
+    const removing = group.books.filter((b) => removeIds.includes(b.id));
+    if (!removing.length) return;
+    const trash = desktop && $("#dup-trash").checked;
+    const withFiles = trash ? removing.filter((b) => desktopLocation(b)) : [];
+    if (withFiles.length && !confirm(`Move ${withFiles.length} file${withFiles.length === 1 ? "" : "s"} to the Recycle Bin?\n\n` +
+      withFiles.map((b) => "• " + b.filePath).join("\n") + "\n\nYou can restore them from the Recycle Bin if needed.")) return;
+    const backup = books.slice();
+    if (keeperId) {
+      const idx = books.findIndex((b) => b.id === keeperId);
+      if (idx >= 0) books[idx] = L.mergeDuplicateInto(books[idx], removing);
+    }
+    books = books.filter((b) => !removeIds.includes(b.id));
+    let trashed = 0, failed = 0;
+    for (const b of withFiles) {
+      const loc = desktopLocation(b);
+      const err = loc ? await desktop.trashFile(loc.root, loc.relPath) : "missing";
+      if (err) failed++; else trashed++;
+    }
+    save();
+    render();
+    renderDuplicates();
+    cleanupRemoved(removeIds);
+    const msg = `Removed ${removing.length} duplicate${removing.length === 1 ? "" : "s"}` +
+      (trashed ? `, ${trashed} file${trashed === 1 ? "" : "s"} moved to the Recycle Bin` : "") + (failed ? ` (${failed} file${failed === 1 ? "" : "s"} couldn't be moved)` : "");
+    toast(msg, trashed ? null : { label: "Undo", run: () => { books = backup; save(); render(); if (dupDialog.open) renderDuplicates(); } });
+  }
+
+  function onDuplicatesClick(e) {
+    if (e.target === dupDialog) { dupDialog.close(); return; }
+    const btn = e.target.closest("[data-dup]");
+    if (!btn) return;
+    const group = dupGroups[Number(btn.closest("[data-group]").dataset.group)];
+    if (!group) return;
+    const item = btn.closest("[data-id]");
+    switch (btn.dataset.dup) {
+      case "keep": removeDuplicateCopies(group, group.ids.filter((id) => id !== item.dataset.id), item.dataset.id); break;
+      case "remove": {
+        const keeper = group.ids.find((id) => id !== item.dataset.id);
+        removeDuplicateCopies(group, [item.dataset.id], keeper);
+        break;
+      }
+      case "ignore":
+        storageSet(IGNORED_DUPES_KEY, JSON.stringify(ignoredDupes().concat(group.signature).slice(-2000)));
+        renderDuplicates();
+        break;
+    }
+  }
+
   // ---------- Desktop menu commands ----------
   function setPref(key, value) { prefs[key] = value; savePrefs(); render(); }
   function handleMenu(msg) {
     const { cmd, value } = msg || {};
-    const keepReader = ["theme", "auto-lookup", "prefer-file", "open-with", "settings"].includes(cmd);
+    const keepReader = ["theme", "auto-lookup", "prefer-file", "open-with", "settings", "reader-fullscreen"].includes(cmd);
     if (!keepReader && window.BookReader.isOpen()) window.BookReader.close();
     const commands = {
       "add-folders": pickFolder,
@@ -1082,8 +1200,10 @@
       "retry-lookup": () => { const btn = document.querySelector('[data-act="retry"]'); if (btn) btn.click(); else toast("Every book has already been looked up."); },
       sample: loadSamples,
       "delete-all": clearAll,
+      duplicates: openDuplicates,
+      folders: () => openSettings("folders"),
       find: () => { const el = $("#search"); el.focus(); el.select(); },
-      settings: openSettings,
+      settings: () => openSettings(value),
       view: () => setPref("view", value === "list" ? "list" : "grid"),
       group: () => setPref("group", value),
       sort: () => setPref("sort", value),
@@ -1235,6 +1355,8 @@
     for (const [sel, key] of Object.entries(filterMap)) {
       $(sel).addEventListener("change", (e) => { prefs[key] = key === "minRating" ? Number(e.target.value) : e.target.value; savePrefs(); renderBooks(); });
     }
+    $("#filter-folder").addEventListener("change", (e) => { prefs.folderId = e.target.value; savePrefs(); render(); });
+    $("#filter-unmatched").addEventListener("change", (e) => { prefs.unmatched = e.target.checked; savePrefs(); render(); });
     const resetFilters = () => {
       Object.assign(prefs, { status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false });
       query = ""; $("#search").value = "";
@@ -1252,7 +1374,8 @@
     const actions = {
       "export-json": exportJson,
       "refresh-files": enqueueRefresh,
-      settings: openSettings,
+      duplicates: openDuplicates,
+      settings: () => openSettings(),
       "export-csv": exportCsv,
       import: () => $("#import-file").click(),
       sample: loadSamples,
@@ -1311,7 +1434,7 @@
 
     // Keyboard shortcuts: "/" focuses search, "n" adds a book.
     document.addEventListener("keydown", (e) => {
-      if (dialog.open || settingsDialog.open || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (dialog.open || settingsDialog.open || dupDialog.open || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
       if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
       else if (e.key === "n") { e.preventDefault(); openDialog(null); }
@@ -1337,6 +1460,8 @@
     if (action.dataset.settingsAction === "refresh-files") { settingsDialog.close(); enqueueRefresh(); }
     else if (action.dataset.settingsAction === "data-folder" && desktop) desktop.openDataFolder();
   });
+  dupDialog.addEventListener("click", onDuplicatesClick);
+  $$("[data-close]", dupDialog).forEach((b) => b.addEventListener("click", () => dupDialog.close()));
   if (desktop && desktop.onMenu) desktop.onMenu(handleMenu);
 
   applyTheme();

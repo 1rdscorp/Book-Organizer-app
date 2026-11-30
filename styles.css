@@ -386,8 +386,35 @@ body.reading { overflow: hidden; }
 }
 .reader-page canvas, .reader-page img { display: block; width: 100%; height: auto; }
 .reader-page-num { color: #999; font-size: 13px; }
-.reader[data-reader-theme="dark"] .reader-page { background: #2a2826; }
-.reader[data-reader-theme="dark"] .reader-page canvas { filter: invert(.88) hue-rotate(180deg); }
+/* The reading theme colours the whole reader: toolbar, margins and the pages themselves. */
+.reader[data-reader-theme="light"] {
+  --surface: #fffdf9; --surface-2: #ece7de; --text: #1f1c19; --muted: #6f675e; --border: #e0d9cc;
+  --accent: #8a4b2a; --accent-text: #fff; color-scheme: light;
+}
+.reader[data-reader-theme="sepia"] {
+  --surface: #f4ecd8; --surface-2: #e6d9bb; --text: #3b2f22; --muted: #7a6a55; --border: #d8c8a6;
+  --accent: #7a4b25; --accent-text: #fff; color-scheme: light;
+}
+.reader[data-reader-theme="dark"] {
+  --surface: #1b1a18; --surface-2: #111010; --text: #dcd4c9; --muted: #9b9184; --border: #35322e;
+  --accent: #e09a6f; --accent-text: #1b1a18; color-scheme: dark;
+}
+.reader { background: var(--surface); color: var(--text); }
+.reader-body { background: var(--surface); }
+.reader-pages { background: var(--surface-2); }
+.reader-page { background: var(--surface); }
+.reader[data-reader-theme="light"] .reader-page { background: #fff; }
+.reader-page-num { color: var(--muted); }
+
+/* Full-screen reading: the toolbar overlays the page and hides while you read. */
+.reader:fullscreen { width: 100%; height: 100%; }
+.reader.is-fullscreen .reader-bar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 5; box-shadow: 0 2px 12px rgba(0, 0, 0, .25);
+  transition: transform .25s ease, opacity .25s ease;
+}
+.reader.is-fullscreen.bar-hidden .reader-bar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
+.reader.is-fullscreen.bar-hidden { cursor: none; }
+#reader-fullscreen { white-space: nowrap; }
 @media (max-width: 700px) {
   .reader-bar { gap: 6px; }
   #reader-toc { order: 5; flex: 1 1 100%; max-width: none; }
@@ -404,3 +431,46 @@ body.reading { overflow: hidden; }
 .settings-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 html:not(.is-desktop) .desktop-only { display: none; }
 @media (max-width: 600px) { .settings-row { grid-template-columns: 1fr; } }
+
+/* ---------- Folders (in Settings) ---------- */
+#settings-folders .folders ul { gap: 8px; }
+#settings-folders .folder-item { flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
+#settings-folders .folder-name { cursor: default; display: flex; flex-direction: column; flex: 1 1 200px; font-weight: 600; }
+#settings-folders .folder-name small { font-weight: 400; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#settings-folders .folder-item .btn { padding: 4px 10px; font-size: 13px; }
+#settings-folders .folder-tools { flex-direction: row; flex-wrap: wrap; gap: 8px; }
+.check-filter { flex-direction: row !important; align-items: center; gap: 8px !important; color: var(--text) !important; font-size: 13px !important; }
+.check-filter input { width: auto; }
+
+/* ---------- Duplicates ---------- */
+dialog.wide { width: min(860px, calc(100vw - 24px)); }
+.dialog-shell { display: flex; flex-direction: column; max-height: calc(100vh - 26px); }
+.dup-empty { text-align: center; padding: 30px 10px; color: var(--muted); }
+.dup-empty h3 { color: var(--text); margin: 0 0 8px; }
+.dup-group { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 14px; overflow: hidden; }
+.dup-group > header { display: flex; align-items: baseline; gap: 10px; padding: 10px 12px; background: var(--surface-2); flex-wrap: wrap; }
+.dup-group > header strong { font-size: 15px; }
+.dup-why { font-size: 12px; color: var(--muted); flex: 1; }
+.dup-item { display: flex; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--border); align-items: center; }
+.dup-item.best { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.dup-thumb { width: 44px; height: 66px; flex: none; border-radius: 4px; overflow: hidden; background: var(--hue, #8a4b2a); }
+.dup-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.dup-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.dup-info strong { font-size: 14px; }
+.dup-info code { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup-best { font-size: 11px; font-weight: 700; color: var(--accent); }
+.dup-actions { display: flex; flex-direction: column; gap: 6px; }
+.dup-actions .btn { padding: 5px 10px; font-size: 13px; }
+#dup-trash-wrap { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+#dup-trash-wrap input { width: auto; }
+@media (max-width: 600px) {
+  .dup-item { flex-wrap: wrap; }
+  .dup-actions { flex-direction: row; width: 100%; }
+}
+/* Fieldsets default to min-width: min-content, which let long folder paths widen the dialog. */
+.settings-body fieldset { min-width: 0; }
+.hint-small { font-size: 12px; color: var(--muted); margin: 0; }
+#settings-folders .folder-name { min-width: 0; }
+#settings-folders .folder-item > .btn { flex: none; }
+#settings-folders .folder-item .n { flex: none; }
+.settings-body .btn { white-space: normal; text-align: left; max-width: 100%; }
