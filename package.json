@@ -1,0 +1,47 @@
+{
+  "name": "book-organizer",
+  "productName": "Book Organizer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Catalog your books and ebook folders, with titles and covers from the internet.",
+  "author": "Book Organizer",
+  "license": "UNLICENSED",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "npx --yes http-server -p 8080 -c-1 .",
+    "app": "electron .",
+    "test": "node --test",
+    "dist:win": "electron-builder --win dir portable --x64 --publish never && node scripts/make-installer.js",
+    "dist:installer": "node scripts/make-installer.js"
+  },
+  "devDependencies": {
+    "electron": "45.3.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.bookorganizer.app",
+    "productName": "Book Organizer",
+    "copyright": "Book Organizer",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "index.html",
+      "styles.css",
+      "app.js",
+      "lib.js",
+      "scanner.js",
+      "electron/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "executableName": "BookOrganizer"
+    },
+    "portable": {
+      "artifactName": "Book-Organizer-Portable-${version}.exe"
+    }
+  }
+}

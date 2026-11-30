@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://openlibrary.org https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <title>Book Organizer</title>
+  <meta name="description" content="Catalog, search and organize your personal book collection." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📚</text></svg>" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1 class="brand"><span aria-hidden="true">📚</span> Book Organizer</h1>
+    <div class="search">
+      <input id="search" type="search" placeholder="Search title, author, ISBN, tags, notes…" aria-label="Search books" autocomplete="off" />
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-folders" class="btn" type="button" title="Import ebook files from folders on your computer">📁 Add folders</button>
+      <button id="btn-add" class="btn primary" type="button">+ Add book</button>
+      <details class="menu">
+        <summary class="btn" aria-label="Import and export">⋯</summary>
+        <div class="menu-panel" role="menu">
+          <button type="button" data-action="export-json" role="menuitem">Export JSON</button>
+          <button type="button" data-action="export-csv" role="menuitem">Export CSV</button>
+          <button type="button" data-action="import" role="menuitem">Import JSON / CSV…</button>
+          <hr />
+          <button type="button" data-action="sample" role="menuitem">Load sample books</button>
+          <button type="button" data-action="clear" role="menuitem" class="danger">Delete all books…</button>
+        </div>
+      </details>
+      <input id="import-file" type="file" accept=".json,.csv,application/json,text/csv" hidden />
+      <input id="folder-input" type="file" webkitdirectory directory multiple hidden />
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="Filters and statistics">
+      <section class="stats" id="stats"></section>
+
+      <section class="folders" id="folders" hidden></section>
+
+      <section class="filters">
+        <h2>Filter</h2>
+        <div class="status-tabs" role="radiogroup" aria-label="Reading status" id="status-tabs"></div>
+        <label>Genre <select id="filter-genre"><option value="">All genres</option></select></label>
+        <label>Shelf / location <select id="filter-shelf"><option value="">All shelves</option></select></label>
+        <label>Tag <select id="filter-tag"><option value="">All tags</option></select></label>
+        <label>Minimum rating
+          <select id="filter-rating">
+            <option value="0">Any</option>
+            <option value="1">★ 1+</option><option value="2">★ 2+</option>
+            <option value="3">★ 3+</option><option value="4">★ 4+</option><option value="5">★ 5</option>
+          </select>
+        </label>
+        <button id="btn-reset" type="button" class="btn link">Reset filters</button>
+      </section>
+    </aside>
+
+    <main class="content">
+      <div class="toolbar">
+        <p id="result-count" class="muted" aria-live="polite"></p>
+        <div class="toolbar-right">
+          <label class="inline">Group
+            <select id="group">
+              <option value="none">None</option>
+              <option value="genre">Genre</option>
+              <option value="author">Author</option>
+              <option value="folder">Folder</option>
+              <option value="format">File type</option>
+              <option value="status">Status</option>
+              <option value="shelf">Shelf</option>
+              <option value="decade">Decade</option>
+            </select>
+          </label>
+          <label class="inline">Sort
+            <select id="sort">
+              <option value="added">Recently added</option>
+              <option value="title">Title</option>
+              <option value="author">Author (last name)</option>
+              <option value="year">Year (newest)</option>
+              <option value="rating">Rating</option>
+              <option value="pages">Pages</option>
+            </select>
+          </label>
+          <div class="view-toggle" role="group" aria-label="View">
+            <button type="button" data-view="grid" aria-pressed="true" title="Grid view">▦</button>
+            <button type="button" data-view="list" aria-pressed="false" title="List view">☰</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="books" class="books grid"></div>
+      <div id="empty" class="empty" hidden></div>
+    </main>
+  </div>
+
+  <!-- Add / edit dialog -->
+  <dialog id="book-dialog" aria-labelledby="dialog-title">
+    <form id="book-form" method="dialog" novalidate>
+      <header class="dialog-head">
+        <h2 id="dialog-title">Add book</h2>
+        <button type="button" class="btn icon" data-close aria-label="Close">✕</button>
+      </header>
+
+      <div class="dialog-body">
+        <div class="isbn-row">
+          <label class="grow">ISBN
+            <input name="isbn" inputmode="numeric" placeholder="e.g. 9780141439518" />
+          </label>
+          <button type="button" id="btn-lookup" class="btn">Look up</button>
+        </div>
+        <p id="lookup-status" class="hint" aria-live="polite"></p>
+
+        <div class="online-row">
+          <button type="button" id="btn-find-online" class="btn">🔎 Find title &amp; cover online</button>
+          <span class="hint">Searches Open Library and Google Books using the title, author or ISBN.</span>
+        </div>
+        <div id="candidates" class="candidates" hidden></div>
+
+        <div id="file-row" class="file-row" hidden>
+          <span class="badge format" id="file-format"></span>
+          <code id="file-path"></code>
+          <button type="button" id="btn-show-file" class="btn" hidden>Show in folder</button>
+          <button type="button" id="btn-open-file" class="btn">Open file</button>
+        </div>
+
+        <div class="form-grid">
+          <label class="span-2"><span>Title <span class="req" aria-hidden="true">*</span></span>
+            <input name="title" required />
+          </label>
+          <label class="span-2">Author(s)
+            <input name="author" placeholder="Separate multiple with commas" />
+          </label>
+          <label>Genre <input name="genre" list="genre-list" /></label>
+          <label>Shelf / location <input name="shelf" list="shelf-list" placeholder="e.g. Living room, top" /></label>
+          <label>Year <input name="year" type="number" step="1" /></label>
+          <label>Pages <input name="pages" type="number" min="0" step="1" /></label>
+          <label class="span-2">Publisher <input name="publisher" /></label>
+          <label>Status
+            <select name="status">
+              <option value="to-read">To read</option>
+              <option value="reading">Reading</option>
+              <option value="read">Read</option>
+            </select>
+          </label>
+          <fieldset class="rating-input">
+            <legend>Rating</legend>
+            <div class="stars" id="rating-stars"></div>
+            <input type="hidden" name="rating" value="0" />
+          </fieldset>
+          <label class="span-2">Tags <input name="tags" placeholder="Comma separated, e.g. classic, signed, lent to Sam" /></label>
+          <label class="span-2">Cover image URL <input name="cover" type="url" placeholder="https://…" /></label>
+          <label class="span-2">Notes <textarea name="notes" rows="3"></textarea></label>
+        </div>
+        <datalist id="genre-list"></datalist>
+        <datalist id="shelf-list"></datalist>
+      </div>
+
+      <footer class="dialog-foot">
+        <button type="button" id="btn-delete" class="btn danger" hidden>Delete</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div id="progress" class="progress" role="status" aria-live="polite" hidden>
+    <div class="progress-text" id="progress-text"></div>
+    <div class="progress-bar"><i id="progress-fill"></i></div>
+    <button type="button" id="progress-cancel" class="btn link">Stop</button>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div>📁 Drop folders or ebook files to add them</div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="lib.js"></script>
+  <script src="scanner.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
