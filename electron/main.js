@@ -5,6 +5,8 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme } = requir
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const Scanner = require("../scanner.js");
+const registerSync = require("./sync.js");
+const registerAI = require("./ai.js");
 
 const ROOT = path.join(__dirname, "..");
 const IS_WIN = process.platform === "win32";
@@ -67,7 +69,11 @@ async function scanFolder(root) {
 }
 
 // ---------- IPC ----------
+let syncModule = null;
+let aiModule = null;
 function registerIpc() {
+  aiModule = registerAI(ipcMain);
+  syncModule = registerSync(ipcMain, { allowRoots, resolveInside, isAllowed: (p) => allowedRoots.has(keyOf(p)) });
   ipcMain.handle("pick-folders", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     const res = await dialog.showOpenDialog(win, {
@@ -205,6 +211,7 @@ function buildMenu() {
       submenu: [
         { label: "Add Folders…", accelerator: "CmdOrCtrl+O", click: () => send("add-folders") },
         { label: "Manage Folders…", click: () => send("folders") },
+        { label: "Sync Now", accelerator: "CmdOrCtrl+Shift+S", click: () => send("sync-now") },
         { label: "Add Book…", accelerator: "CmdOrCtrl+N", click: () => send("add-book") },
         { type: "separator" },
         { label: "Import Library (JSON / CSV)…", accelerator: "CmdOrCtrl+I", click: () => send("import") },
@@ -232,6 +239,7 @@ function buildMenu() {
         { type: "separator" },
         { label: "Find Books…", accelerator: "CmdOrCtrl+F", click: () => send("find") },
         { label: "Find Duplicates…", accelerator: "CmdOrCtrl+D", click: () => send("duplicates") },
+        { label: "Sort with AI…", accelerator: "CmdOrCtrl+Shift+A", click: () => send("ai-sort") },
         { type: "separator" },
         { label: "Delete All Books…", click: () => send("delete-all") },
       ],
@@ -257,6 +265,8 @@ function buildMenu() {
       submenu: [
         { label: "Preferences…", accelerator: "CmdOrCtrl+,", click: () => send("settings") },
         { label: "Folders…", click: () => send("folders") },
+        { label: "Cloud Sync && Downloads…", click: () => send("settings", "sync") },
+        { label: "AI Assistant…", click: () => send("settings", "ai") },
         { type: "separator" },
         { label: "Use Title && Cover from the Book File", type: "checkbox", checked: menuState.preferFileData, click: (item) => send("prefer-file", item.checked) },
         { label: "Look Up Missing Details Online", type: "checkbox", checked: menuState.autoLookup, click: (item) => send("auto-lookup", item.checked) },
@@ -286,7 +296,7 @@ function buildMenu() {
           label: "Keyboard Shortcuts",
           click: () => dialog.showMessageBox({
             type: "info", title: "Keyboard shortcuts", message: "Keyboard shortcuts",
-            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library",
+            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nRight-click a book  Read, edit, remove cover, delete\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library",
           }),
         },
         { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog and read your books and ebook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla)." }) },
@@ -305,6 +315,8 @@ app.whenReady().then(async () => {
   if (IS_WIN) app.setAppUserModelId("com.bookorganizer.app");
   await loadRoots();
   registerIpc();
+  await syncModule.load();
+  await aiModule.load();
   buildMenu();
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

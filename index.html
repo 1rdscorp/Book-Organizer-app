@@ -12,10 +12,12 @@
 <body>
   <header class="topbar">
     <h1 class="brand"><span aria-hidden="true">📚</span> Book Organizer</h1>
+    <button type="button" id="sync-indicator" class="sync-indicator" hidden title="Cloud sync">☁ Sync</button>
     <div class="search">
       <input id="search" type="search" placeholder="Search title, author, ISBN, tags, notes…" aria-label="Search books" autocomplete="off" />
     </div>
     <div class="topbar-actions">
+      <button id="btn-ai" class="btn ai-only" type="button" title="Let AI suggest genres, tags and corrected titles">✨ AI sort</button>
       <button id="btn-folders" class="btn" type="button" title="Import ebook files from folders on your computer">📁 Add folders</button>
       <button id="btn-add" class="btn primary" type="button">+ Add book</button>
       <details class="menu">
@@ -26,6 +28,7 @@
           <button type="button" data-action="import" role="menuitem">Import JSON / CSV…</button>
           <button type="button" data-action="refresh-files" role="menuitem">Read titles &amp; covers from book files</button>
           <button type="button" data-action="duplicates" role="menuitem">Find duplicates…</button>
+          <button type="button" data-action="ai-sort" role="menuitem" class="ai-only">✨ Sort with AI…</button>
           <button type="button" data-action="settings" role="menuitem">Settings…</button>
           <hr />
           <button type="button" data-action="sample" role="menuitem">Load sample books</button>
@@ -107,6 +110,21 @@
       </header>
 
       <div class="dialog-body">
+        <div class="cover-edit" id="cover-edit">
+          <div class="cover-preview" id="cover-preview" title="Drop or paste a picture here">
+            <img id="cover-preview-img" alt="Book picture" hidden />
+            <span id="cover-preview-empty">No picture</span>
+          </div>
+          <div class="cover-edit-actions">
+            <strong>Picture</strong>
+            <div class="cover-edit-buttons">
+              <button type="button" class="btn" id="btn-cover-upload">📷 Upload picture…</button>
+              <button type="button" class="btn" id="btn-cover-remove">Remove picture</button>
+            </div>
+            <p class="hint" id="cover-edit-hint">You can also drag a picture onto this window or paste one (Ctrl+V). JPG, PNG, WebP or GIF.</p>
+          </div>
+          <input type="file" id="cover-file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden />
+        </div>
         <div class="isbn-row">
           <label class="grow">ISBN
             <input name="isbn" inputmode="numeric" placeholder="e.g. 9780141439518" />
@@ -126,6 +144,7 @@
           <code id="file-path"></code>
           <button type="button" id="btn-read" class="btn primary" hidden>📖 Read</button>
           <button type="button" id="btn-show-file" class="btn" hidden>Show in folder</button>
+          <button type="button" id="btn-download" class="btn" hidden>⬇ Download to this PC</button>
           <button type="button" id="btn-open-file" class="btn">Open file</button>
         </div>
 
@@ -209,6 +228,14 @@
         <button type="button" class="btn icon" data-close aria-label="Close">✕</button>
       </header>
       <div class="dialog-body settings-body">
+        <fieldset id="settings-sync" class="desktop-only">
+          <legend>Cloud sync &amp; downloads</legend>
+          <div id="sync-settings"></div>
+        </fieldset>
+        <fieldset id="settings-ai" class="desktop-only">
+          <legend>✨ AI assistant</legend>
+          <div id="ai-settings"></div>
+        </fieldset>
         <fieldset id="settings-folders">
           <legend>Folders</legend>
           <div id="folders" class="folders"></div>
@@ -283,6 +310,21 @@
       </footer>
     </div>
   </dialog>
+
+  <!-- AI sort -->
+  <dialog id="ai-dialog" class="wide" aria-labelledby="ai-title">
+    <div class="dialog-shell">
+      <header class="dialog-head">
+        <h2 id="ai-title">✨ Sort with AI</h2>
+        <button type="button" class="btn icon" data-close-ai aria-label="Close">✕</button>
+      </header>
+      <div class="dialog-body" id="ai-body"></div>
+      <footer class="dialog-foot" id="ai-foot"></footer>
+    </div>
+  </dialog>
+
+  <!-- Right-click menu on books -->
+  <div id="ctx-menu" class="ctx-menu" role="menu" aria-label="Book actions" hidden></div>
 
   <div id="toast" class="toast" role="status" hidden></div>
 

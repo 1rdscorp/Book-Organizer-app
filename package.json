@@ -1,7 +1,7 @@
 {
   "name": "book-organizer",
   "productName": "Book Organizer",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Catalog and read your books and ebook folders, with titles and covers from the files and the internet.",
   "author": "Book Organizer",
@@ -35,6 +35,7 @@
       "app.js",
       "lib.js",
       "scanner.js",
+      "ai-core.js",
       "vendor/**",
       "reader.js",
       "electron/**",
@@ -48,5 +49,8 @@
     "portable": {
       "artifactName": "Book-Organizer-Portable-${version}.exe"
     }
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.10.0"
   }
 }

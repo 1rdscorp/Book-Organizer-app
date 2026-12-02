@@ -128,3 +128,67 @@ test("mergeDuplicateInto keeps the best rating/status and unions tags and notes"
   assert.equal(merged.shelf, "Study");
   assert.equal(merged.isbn, "9780141439587");
 });
+
+test("hideCover survives edits and imports", () => {
+  const b = L.normalizeBook({ title: "X", cover: "https://example.com/c.jpg" });
+  assert.equal(b.hideCover, false);
+  const hidden = L.normalizeBook({ cover: "", hideCover: true }, b);
+  assert.equal(hidden.hideCover, true);
+  assert.equal(L.normalizeBook({ rating: 4 }, hidden).hideCover, true, "editing other fields keeps it");
+  assert.equal(L.normalizeBook({ hideCover: "true" }).hideCover, true, "CSV value");
+});
+
+test("customCover is kept through edits", () => {
+  const b = L.normalizeBook({ title: "X", customCover: true });
+  assert.equal(b.customCover, true);
+  assert.equal(L.normalizeBook({ notes: "n" }, b).customCover, true);
+  assert.equal(L.normalizeBook({ customCover: false }, b).customCover, false);
+});
+
+test("mergeLibraries: newest edit wins, new books from both sides are kept", () => {
+  const t = (m) => `2026-12-01T10:${String(m).padStart(2, "0")}:00.000Z`;
+  const pc1 = { books: [
+    L.normalizeBook({ id: "a", title: "Emma", rating: 3, updatedAt: t(1) }),
+    L.normalizeBook({ id: "b", title: "Dune", status: "read", updatedAt: t(5) }),
+    L.normalizeBook({ id: "c", title: "Only on PC1", updatedAt: t(2) }),
+  ] };
+  const pc2 = { books: [
+    L.normalizeBook({ id: "a", title: "Emma", rating: 5, updatedAt: t(3) }),
+    L.normalizeBook({ id: "b", title: "Dune", status: "reading", updatedAt: t(4) }),
+    L.normalizeBook({ id: "d", title: "Only on PC2", updatedAt: t(2) }),
+  ] };
+  const m = L.mergeLibraries(pc1, pc2);
+  const byId = Object.fromEntries(m.books.map((b) => [b.id, b]));
+  assert.deepEqual(Object.keys(byId).sort(), ["a", "b", "c", "d"]);
+  assert.equal(byId.a.rating, 5, "PC2 edited Emma later");
+  assert.equal(byId.b.status, "read", "PC1 edited Dune later");
+  assert.equal(L.libraryFingerprint(L.mergeLibraries(pc2, pc1)), L.libraryFingerprint(m), "merge order doesn't matter");
+});
+
+test("mergeLibraries: deletions sync, but a later edit or undo brings a book back", () => {
+  const book = L.normalizeBook({ id: "x", title: "X", updatedAt: "2026-12-01T10:00:00.000Z" });
+  const deletedOnPc2 = { books: [], deleted: { x: "2026-12-01T11:00:00.000Z" } };
+  assert.equal(L.mergeLibraries({ books: [book] }, deletedOnPc2).books.length, 0);
+  const editedAfter = L.normalizeBook({ ...book, updatedAt: "2026-12-01T12:00:00.000Z" });
+  assert.equal(L.mergeLibraries({ books: [editedAfter] }, deletedOnPc2).books.length, 1);
+  const folders = L.mergeLibraries({ folders: [{ id: "f", name: "Books", addedAt: "2026-12-01T09:00:00.000Z" }] }, { deleted: { "folder:f": "2026-12-01T10:00:00.000Z" } }).folders;
+  assert.equal(folders.length, 0);
+});
+
+test("mergeLibraries: newest reading position per book and union of not-duplicate marks", () => {
+  const m = L.mergeLibraries(
+    { progress: { a: { page: 3, at: "2026-12-01T10:00:00Z" }, b: { page: 9, at: "2026-12-01T12:00:00Z" } }, notDuplicates: ["a|b"] },
+    { progress: { a: { page: 7, at: "2026-12-01T11:00:00Z" }, b: { page: 1, at: "2026-12-01T09:00:00Z" } }, notDuplicates: ["c|d", "a|b"] });
+  assert.equal(m.progress.a.page, 7);
+  assert.equal(m.progress.b.page, 9);
+  assert.deepEqual(m.notDuplicates.sort(), ["a|b", "c|d"]);
+});
+
+test("mergeLibraries converges when two PCs hold different copies with the same timestamp", () => {
+  const t = "2026-12-01T10:00:00.000Z";
+  const a = { folders: [{ id: "f", name: "Books", path: "Z:\\Books", addedAt: t, updatedAt: t }], books: [L.normalizeBook({ id: "x", title: "A", updatedAt: t })] };
+  const b = { folders: [{ id: "f", name: "Books", path: "Y:\\Books", addedAt: t, updatedAt: t }], books: [L.normalizeBook({ id: "x", title: "B", updatedAt: t })] };
+  const ab = L.mergeLibraries(a, b), ba = L.mergeLibraries(b, a);
+  assert.equal(L.libraryFingerprint(ab), L.libraryFingerprint(ba));
+  assert.equal(L.libraryFingerprint(L.mergeLibraries(ab, b)), L.libraryFingerprint(ab), "merging again changes nothing");
+});

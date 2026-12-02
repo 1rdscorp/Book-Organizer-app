@@ -11,6 +11,14 @@
   // ---------- State ----------
   let books = load();
   let folders = loadFolders();
+  // Deleted books/folders ({ id: deletedAt }, folders as "folder:<id>") so deletions reach other synced PCs.
+  let deleted = loadDeleted();
+  let knownIds = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+  // Per-PC settings that never sync: where each folder is on this PC, and books downloaded to it.
+  const FOLDER_PATHS_KEY = "book-organizer:folder-paths";
+  const DOWNLOADS_KEY = "book-organizer:downloads";
+  const sync = { enabled: false, busy: false, again: false, lastMtime: 0, timer: null, poll: null, status: "off", message: "", lastSyncAt: null, savedBy: "", savedAt: "" };
+  let syncCfg = { folder: "", libraryFile: "", downloadDir: "", computer: "" };
   const prefs = Object.assign(
     { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false,
       autoLookup: true, preferFileData: true, openWith: "reader", theme: "system" },
@@ -37,7 +45,37 @@
     const data = safeParse(storageGet(STORAGE_KEY));
     return (data && Array.isArray(data.folders) ? data.folders : []).filter((f) => f && f.id && f.name);
   }
-  function save() { storageSet(STORAGE_KEY, JSON.stringify({ version: 2, books, folders })); }
+  function loadDeleted() {
+    const data = safeParse(storageGet(STORAGE_KEY));
+    return data && data.deleted && typeof data.deleted === "object" ? data.deleted : {};
+  }
+  /** Record books/folders that disappeared since the last save; a restored one (Undo) beats its deletion. */
+  function trackDeletions() {
+    const now = new Date().toISOString();
+    const present = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+    for (const id of knownIds) if (!present.has(id)) deleted[id] = now;
+    books = books.map((b) => {
+      if (!deleted[b.id]) return b;
+      const revived = b.updatedAt > deleted[b.id] ? b : L.normalizeBook({}, b);
+      delete deleted[b.id];
+      return revived;
+    });
+    for (const f of folders) {
+      const key = "folder:" + f.id;
+      if (!deleted[key]) continue;
+      if (!((f.updatedAt || f.addedAt || "") > deleted[key])) f.updatedAt = now;
+      delete deleted[key];
+    }
+    knownIds = present;
+  }
+  function saveLocal() {
+    trackDeletions();
+    storageSet(STORAGE_KEY, JSON.stringify({ version: 3, books, folders, deleted }));
+  }
+  function save() {
+    saveLocal();
+    scheduleSync();
+  }
   let saveTimer;
   function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 500); }
   let renderTimer = null;
@@ -65,6 +103,14 @@
     }
   }
 
+  const folderPaths = safeParse(storageGet(FOLDER_PATHS_KEY)) || {};
+  const saveFolderPaths = () => storageSet(FOLDER_PATHS_KEY, JSON.stringify(folderPaths));
+  /** Where a folder is on this PC (a synced library may list it under another PC's drive letter). */
+  const folderPath = (f) => (f && (folderPaths[f.id] || f.path)) || "";
+  const downloads = safeParse(storageGet(DOWNLOADS_KEY)) || {};
+  const saveDownloads = () => storageSet(DOWNLOADS_KEY, JSON.stringify(downloads));
+  const localCopy = (book) => (desktop && book && downloads[book.id] ? downloads[book.id] : null);
+
   // ---------- Helpers ----------
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -84,7 +130,7 @@
   function coverHtml(b) {
     const local = coverUrls.get(b.id) || "";
     const online = b.cover || (b.isbn ? `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(b.isbn)}-M.jpg?default=false` : "");
-    const img = local && (prefs.preferFileData || !online) ? local : online || local;
+    const img = b.hideCover ? "" : b.customCover && local ? local : local && (prefs.preferFileData || !online) ? local : online || local;
     const loading = b.lookup === "pending" && !img ? " loading" : "";
     let chip = "";
     if (b.filePath) {
@@ -94,6 +140,7 @@
     }
     return `<div class="cover${loading}" style="--hue:${hueFor(b.title + b.author)}">
       ${b.format ? `<span class="fmt">${esc(b.format.toUpperCase())}</span>` : ""}
+      ${localCopy(b) ? `<span class="dl-badge" title="Downloaded to this PC">⬇ On this PC</span>` : ""}
       ${chip}
       <div class="c-title">${esc(b.title)}</div>
       <div class="c-author">${esc(b.author)}</div>
@@ -285,6 +332,8 @@
       $("#file-path").textContent = book.filePath;
       $("#file-path").title = book.filePath;
       $("#btn-show-file").hidden = !desktopLocation(book);
+      $("#btn-download").hidden = !desktopLocation(book);
+      $("#btn-download").textContent = localCopy(book) ? "✓ On this PC" : "⬇ Download to this PC";
       const readable = window.BookReader.canRead(book.format);
       const progress = readable ? window.BookReader.getProgress(book.id) : null;
       $("#btn-read").hidden = !readable;
@@ -299,6 +348,10 @@
     form.elements.status.value = b.status || (prefs.status !== "all" ? prefs.status : "to-read");
     form.elements.tags.value = (b.tags || []).join(", ");
     setRating(b.rating || 0);
+    clearPendingCover();
+    $("#cover-edit-hint").className = "hint";
+    $("#cover-edit-hint").textContent = COVER_HINT;
+    refreshCoverPreview();
     dialog.showModal();
     (book ? form.elements.title : form.elements.isbn).focus();
   }
@@ -309,7 +362,7 @@
     return data;
   }
 
-  function onSubmit(e) {
+  async function onSubmit(e) {
     e.preventDefault();
     const data = readForm();
     if (!data.title.trim()) {
@@ -320,11 +373,18 @@
       return;
     }
     if (appliedCandidate) data.lookup = "matched";
+    if (data.cover) data.hideCover = false;
+    const picture = pendingCover;
+    if (picture && picture.kind === "upload") Object.assign(data, { customCover: true, hideCover: false });
+    if (picture && picture.kind === "remove") Object.assign(data, { cover: "", customCover: false, hideCover: true });
+    if (picture && picture.kind === "url") Object.assign(data, { customCover: false, hideCover: false });
+    let savedId;
     if (editingId) {
       const idx = books.findIndex((b) => b.id === editingId);
       if (idx < 0) { dialog.close(); return; }
       if (!appliedCandidate && books[idx].lookup === "unmatched") data.lookup = ""; // reviewed by the user
       books[idx] = L.normalizeBook(data, books[idx]);
+      savedId = books[idx].id;
       toast(`Updated “${books[idx].title}”`);
     } else {
       const nb = L.normalizeBook(data);
@@ -332,11 +392,125 @@
         (b.title.toLowerCase() === nb.title.toLowerCase() && b.author.toLowerCase() === nb.author.toLowerCase()));
       if (dup && !confirm(`“${dup.title}” is already in your library. Add another copy anyway?`)) return;
       books.push(nb);
+      savedId = nb.id;
       toast(`Added “${nb.title}”`);
     }
+    if (picture && picture.kind === "upload") await putCoverThumb(savedId, picture.blob);
+    if (picture && (picture.kind === "remove" || picture.kind === "url")) dropCoverThumb(savedId);
     save();
     dialog.close();
     render();
+  }
+
+  // ---------- Picture in the Add/Edit window ----------
+  const COVER_HINT = "You can also drag a picture onto this window or paste one (Ctrl+V). JPG, PNG, WebP or GIF.";
+  // Applied on Save: { kind: "upload", blob, url } | { kind: "remove" } | { kind: "url" } (a cover link replaces an uploaded picture) | null
+  let pendingCover = null;
+  function clearPendingCover() {
+    if (pendingCover && pendingCover.url) URL.revokeObjectURL(pendingCover.url);
+    pendingCover = null;
+  }
+  function showCoverPreview(src) {
+    const img = $("#cover-preview-img");
+    img.hidden = !src;
+    if (src) img.src = src; else img.removeAttribute("src");
+    $("#cover-preview-empty").hidden = !!src;
+    $("#btn-cover-remove").disabled = !src;
+  }
+  /** What the book will look like after Save: a new upload, a removal, an uploaded/file picture, or the cover URL. */
+  function refreshCoverPreview() {
+    if (pendingCover && pendingCover.kind === "upload") return showCoverPreview(pendingCover.url);
+    if (pendingCover && pendingCover.kind === "remove") return showCoverPreview("");
+    if (pendingCover && pendingCover.kind === "url") return showCoverPreview(form.elements.cover.value.trim());
+    const book = editingId ? books.find((b) => b.id === editingId) : null;
+    const local = book ? coverUrls.get(book.id) : "";
+    const url = form.elements.cover.value.trim();
+    if (book && book.customCover && local) return showCoverPreview(local);
+    if (/^https?:\/\//i.test(url) && (!book || book.cover === url || !book.hideCover)) return showCoverPreview(url);
+    if (book && !book.hideCover && local) return showCoverPreview(local);
+    return showCoverPreview("");
+  }
+  function coverHint(text, isError) {
+    const el = $("#cover-edit-hint");
+    el.textContent = text;
+    el.className = isError ? "hint error" : "hint";
+  }
+  async function acceptCoverImage(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type || "") && !/\.(jpe?g|png|webp|gif|bmp)$/i.test(file.name || "")) {
+      coverHint("That file isn't a picture. Use a JPG, PNG, WebP or GIF image.", true);
+      return;
+    }
+    if (file.size > 40 * 1024 * 1024) { coverHint("That picture is too large (over 40 MB).", true); return; }
+    let thumb = null;
+    try { thumb = await makeThumbnail(file, 600, 900); } catch { thumb = null; }
+    if (!thumb) { coverHint("Couldn't read that picture. Try a JPG or PNG image.", true); return; }
+    clearPendingCover();
+    pendingCover = { kind: "upload", blob: thumb, url: URL.createObjectURL(thumb) };
+    refreshCoverPreview();
+    coverHint("New picture added — click Save to keep it.");
+  }
+  async function putCoverThumb(id, thumb) {
+    try {
+      await coverSet(id, thumb);
+      const old = coverUrls.get(id);
+      if (old) URL.revokeObjectURL(old);
+      coverUrls.set(id, URL.createObjectURL(thumb));
+      stampCover(id, thumb);
+    } catch {
+      toast("Couldn't save the picture — browser storage may be full or unavailable.");
+    }
+  }
+  function dropCoverThumb(id) {
+    coverDel(id);
+    const url = coverUrls.get(id);
+    if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
+    stampCover(id, null);
+  }
+  function bindCoverEditor() {
+    const fileInput = $("#cover-file");
+    $("#btn-cover-upload").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+      acceptCoverImage(fileInput.files[0]);
+      fileInput.value = "";
+    });
+    $("#btn-cover-remove").addEventListener("click", () => {
+      clearPendingCover();
+      pendingCover = { kind: "remove" };
+      form.elements.cover.value = "";
+      refreshCoverPreview();
+      coverHint("Picture will be removed when you click Save.");
+    });
+    form.elements.cover.addEventListener("input", () => {
+      const url = form.elements.cover.value.trim();
+      const book = editingId ? books.find((b) => b.id === editingId) : null;
+      if (pendingCover && pendingCover.kind !== "upload") clearPendingCover();
+      // Typing a new cover link replaces an uploaded picture.
+      if (book && book.customCover && /^https?:\/\//i.test(url) && url !== book.cover && !pendingCover) pendingCover = { kind: "url" };
+      refreshCoverPreview();
+    });
+    // Drop a picture anywhere on the window.
+    const preview = $("#cover-preview");
+    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+    dialog.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); preview.classList.add("drag"); } });
+    dialog.addEventListener("dragleave", (e) => { if (!dialog.contains(e.relatedTarget)) preview.classList.remove("drag"); });
+    dialog.addEventListener("drop", (e) => {
+      preview.classList.remove("drag");
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      const file = Array.from(e.dataTransfer.files || []).find((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name));
+      if (file) acceptCoverImage(file);
+      else coverHint("Drop a picture file (JPG, PNG, WebP or GIF).", true);
+    });
+    // Paste a picture (e.g. copied from a web page or a screenshot).
+    document.addEventListener("paste", (e) => {
+      if (!dialog.open || !e.clipboardData) return;
+      const item = Array.from(e.clipboardData.items || []).find((i) => i.kind === "file" && /^image\//.test(i.type));
+      if (!item) return; // plain text pastes into the focused field as usual
+      e.preventDefault();
+      acceptCoverImage(item.getAsFile());
+    });
+    dialog.addEventListener("close", clearPendingCover);
   }
 
   function deleteBook(id) {
@@ -350,6 +524,160 @@
       label: "Undo",
       run: () => { books.splice(idx, 0, removed); save(); render(); },
     });
+  }
+
+  // ---------- Covers: remove / restore ----------
+  async function removeCover(id) {
+    const idx = books.findIndex((b) => b.id === id);
+    if (idx < 0) return;
+    const before = books[idx];
+    const thumb = await idbRequest("readonly", (st) => st.get(id), "covers").catch(() => null);
+    books[idx] = L.normalizeBook({ cover: "", hideCover: true, customCover: false }, before);
+    dropCoverThumb(id);
+    save();
+    render();
+    toast(`Removed the cover of “${before.title}”`, {
+      label: "Undo",
+      run: async () => {
+        const j = books.findIndex((b) => b.id === id);
+        if (j < 0) return;
+        books[j] = L.normalizeBook({ cover: before.cover, hideCover: before.hideCover, customCover: before.customCover }, books[j]);
+        if (thumb) {
+          await putCoverThumb(id, thumb);
+        }
+        save();
+        render();
+      },
+    });
+  }
+
+  /** Undo a removed cover: show the online cover again and re-read the picture from the book file. */
+  async function restoreCover(id) {
+    const idx = books.findIndex((b) => b.id === id);
+    if (idx < 0) return;
+    books[idx] = L.normalizeBook({ hideCover: false }, books[idx]);
+    save();
+    render();
+    const book = books[idx];
+    if (!book.filePath) return;
+    const file = await getBookFile(book);
+    if (!file) return;
+    const meta = await readBookFile(file, book.filePath);
+    if (meta.coverBlob && (await storeCover(id, meta.coverBlob))) render();
+  }
+
+  /** Delete a book's file (Recycle Bin, desktop app only) and remove it from the library. */
+  async function deleteBookFile(id) {
+    const book = books.find((b) => b.id === id);
+    const loc = book && desktopLocation(book);
+    if (!loc) return;
+    if (!confirm(`Move this file to the Recycle Bin and remove the book from your library?\n\n${book.filePath}\n\nYou can restore it from the Recycle Bin. Note: network drives often have no Recycle Bin, so a file there may be deleted permanently.`)) return;
+    const err = await desktop.trashFile(loc.root, loc.relPath);
+    if (err) { toast("Couldn't move the file: " + err); return; }
+    books = books.filter((b) => b.id !== id);
+    save();
+    render();
+    cleanupRemoved([id]);
+    toast(`“${book.title}” moved to the Recycle Bin`);
+  }
+
+  // ---------- Right-click menu on books ----------
+  const ctxMenu = $("#ctx-menu");
+  let ctxBookId = null;
+  let ctxReturnFocus = null;
+  let ctxOpenedAt = 0;
+
+  function openContextMenu(book, x, y, returnFocus) {
+    ctxBookId = book.id;
+    ctxReturnFocus = returnFocus || null;
+    ctxOpenedAt = Date.now();
+    const hasFile = !!book.filePath;
+    const inApp = hasFile && prefs.openWith !== "system" && window.BookReader.canRead(book.format);
+    const hasCover = !book.hideCover && !!(coverUrls.get(book.id) || book.cover || book.isbn);
+    const items = [
+      hasFile && { act: "open", label: inApp ? "📖 Read" : "Open file" },
+      { act: "edit", label: "✏️ Edit details…" },
+      desktop && { act: "ai", label: "✨ Sort with AI…" },
+      desktopLocation(book) && { act: "show", label: "📂 Show in folder" },
+      localCopy(book) ? { act: "show-download", label: "✓ On this PC — show file" } : desktopLocation(book) && { act: "download", label: "⬇ Download to this PC" },
+      localCopy(book) && { act: "remove-download", label: "Remove from this PC" },
+      "sep",
+      book.hideCover ? { act: "restore-cover", label: "🖼️ Restore cover picture" } : { act: "remove-cover", label: "🖼️ Remove cover picture", disabled: !hasCover },
+      "sep",
+      { act: "delete", label: "🗑️ Delete from library", danger: true },
+      desktopLocation(book) && { act: "delete-file", label: "🗑️ Delete file (Recycle Bin)…", danger: true },
+    ].filter(Boolean);
+    ctxMenu.innerHTML = `<div class="ctx-title">${esc(book.title)}</div>` + items.map((it) => it === "sep"
+      ? `<div class="ctx-sep" role="separator"></div>`
+      : `<button type="button" role="menuitem" data-ctx="${it.act}" class="${it.danger ? "danger" : ""}"${it.disabled ? " disabled" : ""}>${it.label}</button>`).join("");
+    ctxMenu.hidden = false;
+    // Keep the menu on screen.
+    const r = ctxMenu.getBoundingClientRect();
+    ctxMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + "px";
+    ctxMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + "px";
+    const first = ctxMenu.querySelector("button:not([disabled])");
+    if (first) first.focus();
+  }
+  function closeContextMenu(restoreFocus) {
+    if (ctxMenu.hidden) return;
+    ctxMenu.hidden = true;
+    ctxBookId = null;
+    if (restoreFocus && ctxReturnFocus && document.contains(ctxReturnFocus)) ctxReturnFocus.focus();
+  }
+  function onContextAction(act) {
+    const book = books.find((b) => b.id === ctxBookId);
+    closeContextMenu(false);
+    if (!book) return;
+    switch (act) {
+      case "open": openBook(book); break;
+      case "edit": openDialog(book); break;
+      case "show": {
+        const loc = desktopLocation(book);
+        if (loc) desktop.showInFolder(loc.root, loc.relPath).then((err) => err && toast(err));
+        break;
+      }
+      case "remove-cover": removeCover(book.id); break;
+      case "restore-cover": restoreCover(book.id); break;
+      case "delete": deleteBook(book.id); break;
+      case "delete-file": deleteBookFile(book.id); break;
+      case "download": downloadBook(book); break;
+      case "ai": openAiDialog({ ids: [book.id] }); break;
+      case "show-download": { const c = localCopy(book); if (c) desktop.showInFolder(c.root, c.relPath).then((err) => err && toast(err)); break; }
+      case "remove-download": removeDownload(book); break;
+    }
+  }
+  function bindContextMenu() {
+    $("#books").addEventListener("contextmenu", (e) => {
+      const card = e.target.closest(".book");
+      if (!card) return;
+      const book = books.find((b) => b.id === card.dataset.id);
+      if (!book) return;
+      e.preventDefault();
+      // Opened from the keyboard (Menu key / Shift+F10): place it at the card.
+      if (e.button !== 2 && e.clientX === 0 && e.clientY === 0) {
+        const r = card.getBoundingClientRect();
+        openContextMenu(book, r.left + 12, r.top + 40, card);
+      } else {
+        openContextMenu(book, e.clientX, e.clientY, card);
+      }
+    });
+    ctxMenu.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ctx]");
+      if (btn && !btn.disabled) onContextAction(btn.dataset.ctx);
+    });
+    ctxMenu.addEventListener("keydown", (e) => {
+      const buttons = Array.from(ctxMenu.querySelectorAll("button:not([disabled])"));
+      const i = buttons.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") { e.preventDefault(); buttons[(i + 1) % buttons.length].focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length].focus(); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeContextMenu(true); }
+      else if (e.key === "Tab") { e.preventDefault(); }
+    });
+    document.addEventListener("mousedown", (e) => { if (!ctxMenu.contains(e.target)) closeContextMenu(false); }, true);
+    window.addEventListener("blur", () => closeContextMenu(false));
+    window.addEventListener("resize", () => closeContextMenu(false));
+    // Scrolling closes the menu, but not a scroll that was still finishing when it opened.
+    document.addEventListener("scroll", () => { if (Date.now() - ctxOpenedAt > 300) closeContextMenu(false); }, true);
   }
 
   // ---------- ISBN lookup (Open Library) ----------
@@ -524,11 +852,11 @@
     } catch { /* IndexedDB unavailable: online covers only */ }
   }
 
-  async function makeThumbnail(blob) {
+  async function makeThumbnail(blob, maxW = 360, maxH = 540) {
     const bmp = await createImageBitmap(blob);
     try {
       if (bmp.width < 40 || bmp.height < 40) return null; // placeholder pixels, not a real cover
-      const scale = Math.min(1, 360 / bmp.width, 540 / bmp.height);
+      const scale = Math.min(1, maxW / bmp.width, maxH / bmp.height);
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(bmp.width * scale));
       canvas.height = Math.max(1, Math.round(bmp.height * scale));
@@ -546,6 +874,7 @@
       const old = coverUrls.get(bookId);
       if (old) URL.revokeObjectURL(old);
       coverUrls.set(bookId, URL.createObjectURL(thumb));
+      stampCover(bookId, thumb);
       return true;
     } catch {
       return false;
@@ -677,16 +1006,27 @@
 
   async function folderFor(name, handle, rootPath) {
     let folder = rootPath
-      ? folders.find((f) => samePath(f.path, rootPath)) || folders.find((f) => f.name === name && !f.path)
+      ? folders.find((f) => samePath(folderPath(f), rootPath)) || folders.find((f) => f.name === name && !f.path)
       : folders.find((f) => f.name === name);
+    if (!folder && rootPath) {
+      // A synced library may already list this folder under another PC's path (e.g. Z:\Books vs Y:\Books).
+      const twin = folders.find((f) => f.name === name && f.path && folderState[f.id] === "missing");
+      if (twin && confirm(`Is this the same folder as “${twin.name}” in your synced library?\n(${twin.path} on another PC)\n\nOK = use it for those books on this PC.\nCancel = add it as a separate folder.`)) {
+        folderPaths[twin.id] = rootPath;
+        saveFolderPaths();
+        folderState[twin.id] = "ok";
+        return twin;
+      }
+    }
     if (!folder) {
       // Two different folders called e.g. "Books" get distinct names so their files never collide.
       let unique = name, n = 2;
       while (folders.some((f) => f.name === unique)) unique = `${name} (${n++})`;
-      folder = { id: L.uid(), name: unique, addedAt: new Date().toISOString(), persistent: false };
+      folder = { id: L.uid(), name: unique, addedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), persistent: false };
       folders.push(folder);
     }
-    if (rootPath) { folder.path = rootPath; folder.persistent = true; }
+    if (rootPath && !samePath(folderPath(folder), rootPath)) { folder.path = rootPath; folder.updatedAt = new Date().toISOString(); }
+    if (rootPath) folder.persistent = true;
     if (handle) {
       try { await handleSet(folder.id, handle); folder.persistent = true; } catch { /* storage unavailable */ }
     }
@@ -711,7 +1051,7 @@
     $("#progress-fill").style.width = fraction == null ? "100%" : Math.round(fraction * 100) + "%";
     $("#progress-fill").style.opacity = fraction == null ? ".35" : "1";
   }
-  function hideProgress() { $("#progress").hidden = true; }
+  function hideProgress() { $("#progress").hidden = true; $("#progress-cancel").hidden = false; }
 
   const normKey = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
@@ -740,8 +1080,8 @@
         const twin = books.find((b) => !b.filePath && ((meta.isbn && b.isbn === meta.isbn) ||
           (meta.author && normKey(b.title) === normKey(meta.title) && normKey(b.author) === normKey(meta.author))));
         if (twin) {
-          Object.assign(twin, fileFields);
-          if (meta.coverBlob && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
+          books[books.indexOf(twin)] = L.normalizeBook(fileFields, twin);
+          if (meta.coverBlob && !twin.hideCover && !twin.customCover && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
           linked++;
           continue;
         }
@@ -839,7 +1179,7 @@
       metaSource: keepFile ? "file" : m.source,
       title: keepFile ? book.title : m.title || book.title,
       author: keepFile && book.author ? book.author : m.author || book.author,
-      cover: book.cover || m.cover,
+      cover: book.hideCover ? "" : book.cover || m.cover,
       isbn: book.isbn || m.isbn,
       year: m.year || book.year,
       pages: book.pages || m.pages,
@@ -858,7 +1198,11 @@
     el.innerHTML = `
       ${folders.length ? `<ul>${folders.map((f) => `
         <li class="folder-item" data-folder="${esc(f.id)}">
-          <span class="folder-name" title="${esc(f.path || f.name)}">📁 ${esc(f.name)}${f.path ? `<small>${esc(f.path)}</small>` : ""}</span>
+          <span class="folder-name" title="${esc(folderPath(f) || f.name)}">📁 ${esc(f.name)}${folderPath(f) ? `<small>${esc(folderPath(f))}</small>` : ""}${
+            folderState[f.id] === "missing" ? `<em class="folder-warn">Not found on this PC${f.path && !folderPaths[f.id] ? "" : ""}</em>` :
+            folderState[f.id] === "locked" ? `<em class="folder-warn">Needs your permission on this PC</em>` : ""}</span>
+          ${desktop && folderState[f.id] === "missing" ? `<button type="button" class="btn primary" data-act="locate" title="Pick where this folder is on this PC">Locate…</button>` : ""}
+          ${desktop && folderState[f.id] === "locked" ? `<button type="button" class="btn primary" data-act="grant">Allow access</button>` : ""}
           <span class="n">${counts[f.id] || 0} book${counts[f.id] === 1 ? "" : "s"}</span>
           <button type="button" class="btn" data-act="filter" title="Show only this folder's books">Show</button>
           <button type="button" class="btn" data-act="rescan" title="Look for new books in this folder">⟳ Rescan</button>
@@ -891,6 +1235,20 @@
         savePrefs(); render();
         settingsDialog.close();
         break;
+      case "locate": {
+        const found = await desktop.locateFolder(folder.name).catch(() => null);
+        if (!found) break;
+        if (samePath(found, folder.path)) delete folderPaths[folder.id]; else folderPaths[folder.id] = found;
+        saveFolderPaths();
+        await checkFolderAccess({ prompt: false });
+        render();
+        break;
+      }
+      case "grant":
+        grantAsked.delete(folderPath(folder));
+        await desktop.grantFolders([folderPath(folder)]).catch(() => []);
+        await checkFolderAccess({ prompt: false });
+        break;
       case "retry": {
         if (currentJob) { toast("Please wait for the current import to finish."); break; }
         const ids = books.filter((b) => b.lookup === "unmatched").map((b) => b.id);
@@ -901,8 +1259,8 @@
   }
 
   async function rescanFolder(folder) {
-    if (desktop && folder.path) {
-      enqueueImport([{ kind: "desktop", root: folder.path, name: folder.name }]);
+    if (desktop && folderPath(folder)) {
+      enqueueImport([{ kind: "desktop", root: folderPath(folder), name: folder.name }]);
       return;
     }
     const handle = await handleGet(folder.id);
@@ -930,19 +1288,26 @@
     setTimeout(() => {
       if (folders.some((f) => f.id === folder.id)) return; // undone
       handleDel(folder.id);
-      if (desktop && folder.path) desktop.forgetFolder(folder.path);
+      if (desktop && folderPath(folder)) desktop.forgetFolder(folderPath(folder));
     }, 7000);
   }
 
   // ---------- Opening files ----------
   function desktopLocation(book) {
     const folder = desktop && folders.find((f) => f.id === book.folderId);
-    if (!folder || !folder.path || !book.filePath.startsWith(folder.name + "/")) return null;
-    return { root: folder.path, relPath: book.filePath.slice(folder.name.length + 1) };
+    if (!folder || !folderPath(folder) || !book.filePath.startsWith(folder.name + "/")) return null;
+    return { root: folderPath(folder), relPath: book.filePath.slice(folder.name.length + 1) };
   }
 
   /** Get a readable File-like object for a book's file, or null if it can't be reached now. */
   async function getBookFile(book) {
+    const copy = localCopy(book);
+    if (copy) {
+      const size = await desktop.fileSize(copy.root, copy.relPath).catch(() => null);
+      if (size != null) return new DesktopFile(copy.root, copy.relPath, size);
+      delete downloads[book.id];
+      saveDownloads();
+    }
     const loc = desktopLocation(book);
     if (loc) {
       const size = await desktop.fileSize(loc.root, loc.relPath).catch(() => null);
@@ -964,10 +1329,18 @@
     } catch { /* moved or permission denied */ }
     return null;
   }
-  const FILE_UNREACHABLE = "Can't open this file now — it may have moved, or your browser needs the folder re-added (📁 Add folders).";
+  const FILE_UNREACHABLE = desktop
+    ? "Can't reach this book right now. Is the network drive connected? To read books away from home, right-click them and choose ⬇ Download to this PC."
+    : "Can't open this file now — it may have moved, or your browser needs the folder re-added (📁 Add folders).";
 
   /** Open the file in the system's default app (desktop) or the browser. */
   async function openBookFile(book) {
+    const copy = localCopy(book);
+    if (copy && (await desktop.fileSize(copy.root, copy.relPath).catch(() => null)) != null) {
+      const err = await desktop.openFile(copy.root, copy.relPath);
+      if (err) toast("Couldn't open the file: " + err);
+      return;
+    }
     const loc = desktopLocation(book);
     if (loc) {
       // Opens in the default app for the file type (your ebook reader / PDF viewer).
@@ -1039,7 +1412,7 @@
       for (const k of ["isbn", "year", "publisher", "pages"]) if (!cur[k] && meta[k]) patch[k] = meta[k];
       if (Object.keys(patch).some((k) => k !== "metaSource")) changed++;
       if (Object.keys(patch).length) books[idx] = L.normalizeBook(patch, cur);
-      if (meta.coverBlob && (await storeCover(b.id, meta.coverBlob))) covers++;
+      if (meta.coverBlob && !cur.hideCover && !cur.customCover && (await storeCover(b.id, meta.coverBlob))) covers++;
       if (done % 10 === 0) { scheduleSave(); scheduleRender(); }
     }
     currentJob = null;
@@ -1065,6 +1438,8 @@
     const sizes = Array.from(f.readerFontSize.options).map((o) => Number(o.value));
     f.readerFontSize.value = String(sizes.reduce((a, b) => (Math.abs(b - rs.fontSize) < Math.abs(a - rs.fontSize) ? b : a)));
     renderFolders();
+    renderSyncSettings();
+    renderAiSettings();
     if (!settingsDialog.open) settingsDialog.showModal();
     const target = section && document.getElementById("settings-" + section);
     if (target) target.scrollIntoView({ block: "start" });
@@ -1081,6 +1456,626 @@
     savePrefs();
     window.BookReader.setSettings({ theme: f.readerTheme.value, font: f.readerFont.value, fontSize: Number(f.readerFontSize.value) });
     render();
+  }
+
+  // ---------- Cloud sync (library file in a Google Drive folder) ----------
+  // The library (books, folders, deletions, reading positions, "not duplicates") is merged with
+  // the copy in the sync folder and written back. Google Drive for desktop syncs that file
+  // between PCs. Covers travel as separate JPEGs in the same folder.
+  const SYNC_POLL_MS = 20000;
+  const COVER_SEEN_KEY = "book-organizer:cover-seen";
+  const coverSeen = safeParse(storageGet(COVER_SEEN_KEY)) || {};
+  const saveCoverSeen = () => storageSet(COVER_SEEN_KEY, JSON.stringify(coverSeen));
+  const ipcMessage = (err) => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+
+  function scheduleSync(delay = 1500) {
+    if (!sync.enabled) return;
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(() => syncNow(), delay);
+  }
+  function snapshot() {
+    return { books, folders, deleted, progress: window.BookReader.exportProgress(), notDuplicates: ignoredDupes() };
+  }
+  function applyMerged(m) {
+    const folderKey = () => folders.map((f) => f.id + "=" + (f.path || "")).sort().join("|");
+    const before = folderKey();
+    books = m.books;
+    folders = m.folders;
+    deleted = m.deleted;
+    window.BookReader.importProgress(m.progress);
+    storageSet(IGNORED_DUPES_KEY, JSON.stringify(m.notDuplicates || []));
+    knownIds = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+    saveLocal();
+    render();
+    if (dupDialog.open) renderDuplicates();
+    if (folderKey() !== before) checkFolderAccess();
+  }
+
+  async function syncNow({ quiet = true } = {}) {
+    if (!sync.enabled) return;
+    if (sync.busy) { sync.again = true; return; }
+    sync.busy = true;
+    setSyncStatus("syncing");
+    try {
+      const remote = await desktop.syncRead();
+      let remoteData = null;
+      if (remote) {
+        remoteData = safeParse(remote.text);
+        if (!remoteData || !Array.isArray(remoteData.books)) throw new Error("The library file in the sync folder is damaged, so it was left untouched.");
+      }
+      const local = snapshot();
+      const merged = L.mergeLibraries(local, remoteData || {});
+      const mergedPrint = L.libraryFingerprint(merged);
+      if (mergedPrint !== L.libraryFingerprint(local)) applyMerged(merged);
+      if (!remoteData || mergedPrint !== L.libraryFingerprint(remoteData)) {
+        const out = { format: "book-organizer-library", version: 3, savedAt: new Date().toISOString(), savedBy: syncCfg.computer, ...merged };
+        const res = await desktop.syncWrite(JSON.stringify(out));
+        Object.assign(sync, { lastMtime: res.mtimeMs, savedBy: out.savedBy, savedAt: out.savedAt });
+      } else {
+        Object.assign(sync, { lastMtime: remote.mtimeMs, savedBy: remoteData.savedBy || "", savedAt: remoteData.savedAt || "" });
+      }
+      await pullCovers();
+      sync.lastSyncAt = new Date();
+      setSyncStatus("ok");
+      if (!quiet) toast("Library synced.");
+    } catch (err) {
+      setSyncStatus("error", ipcMessage(err));
+      if (!quiet) toast("Sync failed: " + ipcMessage(err));
+    } finally {
+      sync.busy = false;
+      if (sync.again) { sync.again = false; scheduleSync(300); }
+    }
+  }
+
+  async function pollSync() {
+    if (!sync.enabled || sync.busy) return;
+    try {
+      const st = await desktop.syncStat();
+      if (!st || st.missing || st.mtimeMs !== sync.lastMtime || sync.status === "error") syncNow();
+    } catch (err) {
+      setSyncStatus("error", ipcMessage(err));
+    }
+  }
+  function startPolling() {
+    clearInterval(sync.poll);
+    sync.poll = setInterval(pollSync, SYNC_POLL_MS);
+  }
+
+  /** Bring down covers changed on other PCs (and drop ones they removed). */
+  async function pullCovers() {
+    let changed = false;
+    for (const b of books) {
+      if (b.coverStamp) {
+        if (coverSeen[b.id] === b.coverStamp) continue;
+        const bytes = await desktop.syncReadCover(b.id).catch(() => null);
+        if (!bytes) continue; // not synced to this PC yet: try again next time
+        const blob = new Blob([bytes], { type: "image/jpeg" });
+        try { await coverSet(b.id, blob); } catch { continue; }
+        const old = coverUrls.get(b.id);
+        if (old) URL.revokeObjectURL(old);
+        coverUrls.set(b.id, URL.createObjectURL(blob));
+        coverSeen[b.id] = b.coverStamp;
+        changed = true;
+      } else if (coverSeen[b.id]) {
+        coverDel(b.id);
+        const old = coverUrls.get(b.id);
+        if (old) { URL.revokeObjectURL(old); coverUrls.delete(b.id); }
+        delete coverSeen[b.id];
+        changed = true;
+      }
+    }
+    if (changed) { saveCoverSeen(); render(); }
+  }
+
+  /** A cover picture changed on this PC: record it on the book and share the picture. */
+  function stampCover(id, thumb) {
+    const idx = books.findIndex((b) => b.id === id);
+    if (idx < 0) return;
+    const stamp = thumb ? new Date().toISOString() : "";
+    books[idx] = L.normalizeBook({ coverStamp: stamp }, books[idx]);
+    if (stamp) coverSeen[id] = stamp; else delete coverSeen[id];
+    saveCoverSeen();
+    if (sync.enabled) {
+      const job = thumb ? thumb.arrayBuffer().then((buf) => desktop.syncWriteCover(id, new Uint8Array(buf))) : desktop.syncDeleteCover(id);
+      job.catch(() => {});
+    }
+  }
+  /** When sync is turned on: share every cover picture this PC has (covers made earlier weren't uploaded). */
+  async function pushAllCovers() {
+    for (const b of books.slice()) {
+      if (!coverUrls.has(b.id) || b.hideCover) continue;
+      const blob = await idbRequest("readonly", (st) => st.get(b.id), "covers").catch(() => null);
+      if (!blob) continue;
+      if (!b.coverStamp) stampCover(b.id, blob); // stamps the book and uploads
+      else await desktop.syncWriteCover(b.id, new Uint8Array(await blob.arrayBuffer())).catch(() => {});
+    }
+    saveLocal();
+  }
+
+  function setSyncStatus(status, message = "") {
+    sync.status = status;
+    sync.message = message;
+    renderSyncIndicator();
+    if (settingsDialog.open) renderSyncSettings();
+  }
+  function renderSyncIndicator() {
+    const el = $("#sync-indicator");
+    if (!el) return;
+    el.hidden = !sync.enabled;
+    const map = { ok: ["☁ Synced", "ok"], syncing: ["☁ Syncing…", "busy"], error: ["☁ Offline", "error"] };
+    const [text, cls] = map[sync.status] || ["☁ Sync", ""];
+    el.textContent = text;
+    el.className = "sync-indicator " + cls;
+    el.title = sync.status === "error" ? sync.message + " — changes are kept on this PC and synced when the folder is back." :
+      sync.lastSyncAt ? `Synced at ${sync.lastSyncAt.toLocaleTimeString()}${sync.savedBy ? ` · last saved on ${sync.savedBy}` : ""}` : "Cloud sync";
+  }
+
+  function renderSyncSettings() {
+    const el = $("#sync-settings");
+    if (!el || !desktop) return;
+    const time = sync.lastSyncAt ? sync.lastSyncAt.toLocaleTimeString() : "";
+    const state = !sync.enabled ? "" :
+      sync.status === "error" ? `<p class="sync-state error"><strong>☁ Not synced right now.</strong> ${esc(sync.message)} Your changes are kept on this PC and synced automatically when the folder is available again.</p>` :
+      sync.status === "syncing" ? `<p class="sync-state busy"><strong>☁ Syncing…</strong></p>` :
+      `<p class="sync-state ok"><strong>☁ Synced${time ? " at " + esc(time) : ""}.</strong>${sync.savedBy ? ` Last saved on ${esc(sync.savedBy)}.` : ""}</p>`;
+    const nDownloads = Object.keys(downloads).length;
+    el.innerHTML = (sync.enabled ? `
+      ${state}
+      <p class="hint-small">Library file: <code>${esc(syncCfg.libraryFile)}</code></p>
+      <div class="settings-buttons">
+        <button type="button" class="btn" data-sync="now">Sync now</button>
+        <button type="button" class="btn" data-sync="open">Open sync folder</button>
+        <button type="button" class="btn" data-sync="choose">Change folder…</button>
+        <button type="button" class="btn danger" data-sync="stop">Stop syncing</button>
+      </div>` : `
+      <p class="sync-intro">Use the same library on several PCs by keeping it in a folder on <strong>Google Drive</strong>.
+        Install <strong>Google Drive for desktop</strong>, then choose a folder inside it, for example <code>G:\\My Drive\\Book Organizer</code>.
+        Choose the same folder in Book Organizer on each PC. (OneDrive and Dropbox folders work too.)</p>
+      <div class="settings-buttons"><button type="button" class="btn primary" data-sync="choose">☁ Choose sync folder…</button></div>`) + `
+      <p class="hint-small">Your book files stay where they are, e.g. on your network drive. Tip: add that folder by its network path (like <code>\\\\NAS\\Books</code>) so every PC finds it, even if they use different drive letters.</p>
+      <div class="download-settings">
+        <strong>Downloads on this PC</strong>
+        <p class="hint-small">Right-click a book → <strong>⬇ Download to this PC</strong> copies it here, so it opens even when the network drive isn't reachable:<br /><code>${esc(syncCfg.downloadDir)}</code> · ${nDownloads} book${nDownloads === 1 ? "" : "s"} downloaded</p>
+        <div class="settings-buttons">
+          <button type="button" class="btn" data-sync="dl-open">Open download folder</button>
+          <button type="button" class="btn" data-sync="dl-change">Change…</button>
+        </div>
+      </div>`;
+  }
+
+  async function onSyncSettingsClick(e) {
+    const btn = e.target.closest("[data-sync]");
+    if (!btn || !desktop) return;
+    switch (btn.dataset.sync) {
+      case "choose": await chooseSyncFolder(); break;
+      case "now": await syncNow({ quiet: false }); break;
+      case "open": desktop.syncOpenFolder(); break;
+      case "stop": await stopSync(); break;
+      case "dl-open": desktop.openDownloadDir(); break;
+      case "dl-change": {
+        const dir = await desktop.chooseDownloadDir();
+        if (dir) { syncCfg = await desktop.syncConfig(); renderSyncSettings(); }
+        break;
+      }
+    }
+  }
+
+  async function chooseSyncFolder() {
+    const pick = await desktop.syncChooseFolder().catch((err) => { toast(ipcMessage(err)); return null; });
+    if (!pick) return;
+    let msg = `Keep your library in this folder?\n\n${pick.folder}\n\n`;
+    msg += pick.existing
+      ? `This folder already has a Book Organizer library (${pick.existing.books} books${pick.existing.savedBy ? `, last saved on ${pick.existing.savedBy}` : ""}). It will be combined with the ${books.length} books on this PC. Nothing is lost.`
+      : `Your ${books.length} books will be saved there. Choose the same folder in Book Organizer on your other PCs to share the library.`;
+    if (!pick.looksLikeCloud) msg += `\n\nNote: this doesn't look like a Google Drive folder. Other PCs only see the library if the folder is synced (e.g. inside G:\\My Drive).`;
+    if (!confirm(msg)) return;
+    try {
+      await desktop.syncEnable();
+      syncCfg = await desktop.syncConfig();
+      Object.assign(sync, { enabled: true, lastMtime: 0, status: "syncing" });
+      renderSyncSettings();
+      await syncNow();
+      await pushAllCovers();
+      await syncNow();
+      startPolling();
+      if (sync.status === "ok") toast(pick.existing ? "Library combined and synced." : "Library saved to the sync folder.");
+    } catch (err) {
+      toast("Couldn't turn on sync: " + ipcMessage(err));
+    }
+    renderSyncSettings();
+  }
+
+  async function stopSync() {
+    if (!confirm("Stop syncing on this PC?\n\nYour library stays on this PC and in the sync folder; changes just won't be shared any more.")) return;
+    await desktop.syncDisable();
+    clearInterval(sync.poll);
+    clearTimeout(sync.timer);
+    Object.assign(sync, { enabled: false, status: "off", message: "" });
+    syncCfg = await desktop.syncConfig();
+    renderSyncIndicator();
+    renderSyncSettings();
+    toast("Cloud sync is off on this PC.");
+  }
+
+  // ---------- Folders from a synced library on this PC ----------
+  const folderState = {}; // folder id -> "ok" | "missing" | "locked"
+  const grantAsked = new Set();
+  const missingWarned = new Set();
+  async function checkFolderAccess({ prompt = true } = {}) {
+    if (!desktop || !folders.length) return;
+    const list = folders.filter((f) => folderPath(f));
+    const status = await desktop.folderStatus(list.map(folderPath)).catch(() => []);
+    const locked = [];
+    list.forEach((f, i) => {
+      const s = status[i] || {};
+      folderState[f.id] = !s.exists ? "missing" : s.granted ? "ok" : "locked";
+      if (folderState[f.id] === "locked" && !grantAsked.has(folderPath(f))) locked.push(folderPath(f));
+    });
+    if (prompt && locked.length) {
+      locked.forEach((p) => grantAsked.add(p));
+      const granted = await desktop.grantFolders(locked).catch(() => []);
+      for (const f of list) if (granted.includes(folderPath(f))) folderState[f.id] = "ok";
+    }
+    const missing = list.filter((f) => folderState[f.id] === "missing" && !missingWarned.has(f.id));
+    if (prompt && missing.length) {
+      missing.forEach((f) => missingWarned.add(f.id));
+      toast(`${missing.length === 1 ? `The folder “${missing[0].name}” isn't` : `${missing.length} folders aren't`} reachable from this PC. Settings → Folders lets you locate ${missing.length === 1 ? "it" : "them"}.`, { label: "Open", run: () => openSettings("folders") });
+    }
+    if (settingsDialog.open) renderFolders();
+  }
+
+  // ---------- Download a book to this PC ----------
+  const activeDownloads = new Map(); // book id -> title
+  async function downloadBook(book) {
+    const loc = desktopLocation(book);
+    if (!loc) { toast("This book has no file to download."); return; }
+    const existing = localCopy(book);
+    if (existing && (await desktop.fileSize(existing.root, existing.relPath).catch(() => null)) != null) {
+      toast(`“${book.title}” is already on this PC.`, { label: "Show", run: () => desktop.showInFolder(existing.root, existing.relPath) });
+      return;
+    }
+    if (activeDownloads.has(book.id)) return;
+    const size = await desktop.fileSize(loc.root, loc.relPath).catch(() => null);
+    if (size == null) { toast(`Can't reach “${book.title}” right now. Is the network drive connected?`); return; }
+    activeDownloads.set(book.id, book.title);
+    showProgress(`Downloading “${book.title}”…`, 0);
+    $("#progress-cancel").hidden = true;
+    try {
+      const res = await desktop.downloadBook(loc.root, loc.relPath, book.id);
+      downloads[book.id] = { root: res.root, relPath: res.relPath };
+      saveDownloads();
+      toast(`“${book.title}” is now on this PC.`, { label: "Show", run: () => desktop.showInFolder(res.root, res.relPath) });
+    } catch (err) {
+      toast(ipcMessage(err));
+    } finally {
+      activeDownloads.delete(book.id);
+      if (!activeDownloads.size && !currentJob) hideProgress();
+      render();
+    }
+  }
+  async function removeDownload(book) {
+    const copy = localCopy(book);
+    if (!copy) return;
+    const err = copy.root === syncCfg.downloadDir ? await desktop.removeDownload(copy.relPath) : "";
+    delete downloads[book.id];
+    saveDownloads();
+    render();
+    toast(err ? `Removed from the list (the file couldn't be moved: ${err}).` : `The downloaded copy of “${book.title}” was moved to the Recycle Bin. The book is still on your network drive.`);
+  }
+
+  // ---------- AI assistant (desktop app) ----------
+  // The provider, model and API key are managed in the main process (electron/ai.js); this page
+  // only sees the status and the validated suggestions.
+  const aiDialog = $("#ai-dialog");
+  const AI_BATCH = 25;
+  let aiState = null;
+  const aiModelLists = {};
+  let aiPreset = {};
+  let aiRun = null;
+
+  async function refreshAiStatus() {
+    if (!desktop) return null;
+    aiState = await desktop.aiStatus().catch(() => null);
+    return aiState;
+  }
+  const aiProvider = () => aiState && aiState.providers.find((p) => p.id === aiState.provider);
+  const aiConnected = () => { const p = aiProvider(); return !!(p && p.hasKey && aiState.model); };
+
+  async function renderAiSettings(message) {
+    const el = $("#ai-settings");
+    if (!el || !desktop) return;
+    if (!aiState) await refreshAiStatus();
+    if (!aiState) return;
+    const p = aiProvider();
+    const listed = aiModelLists[p.id] || [];
+    const options = listed.length ? listed : aiState.model ? [{ id: aiState.model, name: aiState.model }] : [];
+    const line = message ? message : aiConnected() ? { type: "ok", text: `Ready: ${p.name} · ${aiState.model}` } : { type: "", text: "Not connected yet." };
+    el.innerHTML = `
+      <p class="sync-intro">Let an AI model suggest genres, tags (such as series) and corrected titles for your books. Choose a provider and connect it with your own account. You review every suggestion before anything changes.</p>
+      <label>Provider
+        <select id="ai-provider">${aiState.providers.map((x) => `<option value="${x.id}"${x.id === p.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+      </label>
+      ${p.needsKey ? `
+        <div class="ai-key-row">
+          <label class="grow"><span>API key ${p.hasKey ? `<small>saved (…${esc(p.keyHint)})</small>` : ""}</span>
+            <input type="password" id="ai-key" autocomplete="off" spellcheck="false" placeholder="${p.hasKey ? "Paste a new key to replace it" : "Paste your API key here"}" />
+          </label>
+          <button type="button" class="btn" data-ai="save-key">Save key</button>
+        </div>
+        <div class="settings-buttons">
+          <button type="button" class="btn link" data-ai="get-key">Get an API key from ${esc(p.name.replace(/ \(.*\)$/, ""))} ↗</button>
+          ${p.hasKey ? `<button type="button" class="btn link danger" data-ai="clear-key">Remove key</button>` : ""}
+        </div>` : `
+        <label>Ollama address <input type="text" id="ai-ollama-url" value="${esc(aiState.ollamaUrl)}" spellcheck="false" /></label>
+        <p class="hint-small">Install Ollama, then download a model in it (for example with <code>ollama pull</code> and a model name). Your book details never leave your PC.</p>
+        <div class="settings-buttons"><button type="button" class="btn link" data-ai="get-key">Download Ollama ↗</button></div>`}
+      <div class="ai-key-row">
+        <label class="grow">Model
+          <select id="ai-model"${options.length ? "" : " disabled"}>${options.length
+            ? options.map((m) => `<option value="${esc(m.id)}"${m.id === aiState.model ? " selected" : ""}>${esc(m.name)}${m.name !== m.id ? ` (${esc(m.id)})` : ""}</option>`).join("")
+            : `<option>Connect first to see the models</option>`}</select>
+        </label>
+        <button type="button" class="btn" data-ai="models"${p.hasKey ? "" : " disabled"}>⟳ Load models</button>
+      </div>
+      <div class="settings-buttons"><button type="button" class="btn primary" data-ai="test"${p.hasKey ? "" : " disabled"}>Test connection</button></div>
+      <p class="ai-status ${line.type}" id="ai-status-line" aria-live="polite">${esc(line.text)}</p>
+      <p class="hint-small">When you run an AI sort, the title, author, year, file name, genre and tags of the chosen books are sent to ${esc(p.name.replace(/ \(.*\)$/, ""))}${p.id === "ollama" ? " on your PC" : ""}.${p.needsKey ? " Usage is billed to your account with the provider." : ""}${aiState.encrypted && p.needsKey ? " Your API key is stored encrypted by Windows and is only used by Book Organizer." : ""}</p>`;
+  }
+
+  async function loadAiModels(provider, { quiet = false } = {}) {
+    const res = await desktop.aiModels(provider);
+    if (!res.ok) { await renderAiSettings({ type: "error", text: res.error }); return false; }
+    aiModelLists[provider] = res.models;
+    aiState = res.status;
+    await renderAiSettings(quiet ? null : { type: "ok", text: `${res.models.length} model${res.models.length === 1 ? "" : "s"} available.${aiState.model ? ` Using ${aiState.model}.` : ""}` });
+    return true;
+  }
+
+  async function onAiSettingsClick(e) {
+    const btn = e.target.closest("[data-ai]");
+    if (!btn || !desktop) return;
+    const p = aiProvider();
+    switch (btn.dataset.ai) {
+      case "save-key": {
+        const input = $("#ai-key");
+        const res = await desktop.aiSetKey(p.id, input.value);
+        input.value = "";
+        if (!res.ok) { await renderAiSettings({ type: "error", text: res.error }); break; }
+        aiState = res.status;
+        await renderAiSettings({ type: "", text: "Key saved. Checking it…" });
+        if (await loadAiModels(p.id, { quiet: true })) await renderAiSettings({ type: "ok", text: `Connected to ${p.name}. Using ${aiState.model || "—"}.` });
+        break;
+      }
+      case "clear-key":
+        if (!confirm(`Remove your ${p.name} API key from this PC?`)) break;
+        aiState = await desktop.aiClearKey(p.id);
+        delete aiModelLists[p.id];
+        await renderAiSettings();
+        break;
+      case "get-key": desktop.aiOpenKeyPage(p.id); break;
+      case "models": await loadAiModels(p.id); break;
+      case "test": {
+        await renderAiSettings({ type: "", text: "Testing the connection…" });
+        const res = await desktop.aiTest();
+        await renderAiSettings(res.ok ? { type: "ok", text: res.message } : { type: "error", text: res.error });
+        break;
+      }
+    }
+  }
+  async function onAiSettingsChange(e) {
+    if (!desktop) return;
+    if (e.target.id === "ai-provider") {
+      aiState = await desktop.aiSet({ provider: e.target.value });
+      await renderAiSettings();
+      if (aiProvider().hasKey && !aiModelLists[aiState.provider]) loadAiModels(aiState.provider, { quiet: true });
+    } else if (e.target.id === "ai-model") {
+      aiState = await desktop.aiSet({ model: e.target.value });
+      await renderAiSettings();
+    } else if (e.target.id === "ai-ollama-url") {
+      aiState = await desktop.aiSet({ ollamaUrl: e.target.value });
+      delete aiModelLists.ollama;
+      await renderAiSettings();
+    }
+  }
+
+  // ---- The AI sort window: choose → progress → review → apply ----
+  async function openAiDialog(preset = {}) {
+    if (!desktop) return;
+    if (window.BookReader.isOpen()) window.BookReader.close();
+    await refreshAiStatus();
+    aiPreset = preset;
+    aiRun = null;
+    renderAiSetup();
+    if (!aiDialog.open) aiDialog.showModal();
+  }
+  function aiScopes() {
+    const visible = L.filterBooks(books, currentFilters());
+    const scopes = [];
+    const picked = (aiPreset.ids || []).filter((id) => books.some((b) => b.id === id));
+    if (picked.length) {
+      const one = picked.length === 1 && books.find((b) => b.id === picked[0]);
+      scopes.push({ id: "picked", label: one ? `“${one.title}”` : `The ${picked.length} chosen books`, ids: picked });
+    }
+    scopes.push({ id: "nogenre", label: "Books without a genre", ids: books.filter((b) => !b.genre).map((b) => b.id) });
+    if (visible.length !== books.length) scopes.push({ id: "visible", label: "Books shown now (current search and filters)", ids: visible.map((b) => b.id) });
+    scopes.push({ id: "all", label: "All books", ids: books.map((b) => b.id) });
+    return scopes;
+  }
+  function renderAiSetup() {
+    const body = $("#ai-body"), foot = $("#ai-foot");
+    if (!aiConnected()) {
+      body.innerHTML = `<div class="dup-empty"><h3>Connect an AI first</h3><p>Choose a provider and a model in Settings → AI assistant: Claude, OpenAI or Gemini with your own API key, or Ollama for free on your own PC.</p></div>`;
+      foot.innerHTML = `<span class="spacer"></span><button type="button" class="btn" data-close-ai>Cancel</button><button type="button" class="btn primary" data-ai-run="settings">Open AI settings</button>`;
+      return;
+    }
+    const p = aiProvider();
+    const scopes = aiScopes();
+    const first = scopes.find((s) => s.ids.length) || scopes[0];
+    body.innerHTML = `
+      <p class="hint">Using <strong>${esc(p.name)}</strong> · ${esc(aiState.model)} — <button type="button" class="btn link" data-ai-run="settings">change</button></p>
+      <fieldset class="ai-fieldset"><legend>Which books?</legend>
+        ${scopes.map((s) => `<label class="check"><input type="radio" name="ai-scope" value="${s.id}"${s === first ? " checked" : ""}${s.ids.length ? "" : " disabled"} /> ${esc(s.label)} <small>(${s.ids.length})</small></label>`).join("")}
+      </fieldset>
+      <fieldset class="ai-fieldset"><legend>What should the AI suggest?</legend>
+        <label class="check"><input type="checkbox" name="ai-genre" checked /> A genre for each book</label>
+        <label class="check"><input type="checkbox" name="ai-new-genres" /> Allow new genres beyond the standard list</label>
+        <label class="check"><input type="checkbox" name="ai-tags" checked /> Tags such as the series, sub-genre or audience</label>
+        <label class="check"><input type="checkbox" name="ai-fix" /> Correct titles and authors that look wrong (e.g. taken from messy file names)</label>
+      </fieldset>
+      <p class="hint-small">Nothing changes until you review and apply the suggestions.${p.needsKey ? " The provider bills your account for the requests." : ""}</p>`;
+    foot.innerHTML = `<span class="spacer"></span><button type="button" class="btn" data-close-ai>Cancel</button><button type="button" class="btn primary" data-ai-run="start">✨ Get suggestions</button>`;
+  }
+
+  function renderAiProgress() {
+    const total = aiRun.ids.length;
+    $("#ai-body").innerHTML = `
+      <div class="ai-progress">
+        <strong>Asking ${esc(aiProvider().name)}… ${aiRun.done} of ${total} book${total === 1 ? "" : "s"}</strong>
+        <div class="progress-bar"><i style="width:${Math.round((aiRun.done / total) * 100)}%"></i></div>
+        <span class="hint-small">${aiRun.suggestions.size} suggestion${aiRun.suggestions.size === 1 ? "" : "s"} so far.</span>
+      </div>`;
+    $("#ai-foot").innerHTML = `<span class="spacer"></span><button type="button" class="btn" data-ai-run="stop">Stop</button>`;
+  }
+
+  async function startAiSort() {
+    const field = (name) => aiDialog.querySelector(`[name="${name}"]`);
+    const checked = aiDialog.querySelector("[name=ai-scope]:checked");
+    const scope = aiScopes().find((s) => checked && s.id === checked.value);
+    const tasks = { genre: field("ai-genre").checked, tags: field("ai-tags").checked, fix: field("ai-fix").checked };
+    if (!tasks.genre && !tasks.tags && !tasks.fix) { toast("Choose at least one thing for the AI to suggest."); return; }
+    if (!scope || !scope.ids.length) return;
+    const allowNewGenres = field("ai-new-genres").checked;
+    const genres = Array.from(new Set([...S.ALL_GENRES, ...L.uniqueValues(books, "genre")]));
+    const run = (aiRun = { tasks, allowNewGenres, ids: scope.ids.slice(), suggestions: new Map(), done: 0, failed: 0, error: "", cancelled: false });
+    renderAiProgress();
+    for (let i = 0; i < run.ids.length; i += AI_BATCH) {
+      if (run.cancelled) break;
+      const chunk = run.ids.slice(i, i + AI_BATCH).map((id) => books.find((b) => b.id === id)).filter(Boolean);
+      const res = await desktop.aiSort({
+        books: chunk.map((b) => ({ id: b.id, title: b.title, author: b.author, year: b.year, file: b.filePath ? b.filePath.split("/").pop() : "", genre: b.genre, tags: b.tags })),
+        tasks, genres, allowNewGenres,
+      });
+      if (aiRun !== run) return; // the window was closed or restarted
+      if (res.ok) for (const s of res.suggestions) run.suggestions.set(s.id, s);
+      else {
+        run.failed += chunk.length;
+        run.error = res.error;
+        if (!run.suggestions.size) break; // e.g. a wrong key: no point sending the rest
+      }
+      run.done += chunk.length;
+      if (!run.cancelled) renderAiProgress();
+    }
+    if (aiRun === run) renderAiReview();
+  }
+
+  function aiChanges(run) {
+    const rows = [];
+    for (const [id, s] of run.suggestions) {
+      const b = books.find((x) => x.id === id);
+      if (!b) continue;
+      const change = {};
+      if (run.tasks.genre && s.genre && s.genre !== b.genre) change.genre = s.genre;
+      if (run.tasks.tags) {
+        const add = s.tags.filter((t) => !b.tags.some((x) => x.toLowerCase() === t));
+        if (add.length) change.tags = add;
+      }
+      if (run.tasks.fix) {
+        if (s.title && s.title !== b.title) change.title = s.title;
+        if (s.author && s.author !== b.author) change.author = s.author;
+      }
+      if (Object.keys(change).length) rows.push({ id, book: b, s, change });
+    }
+    return rows;
+  }
+
+  function renderAiReview() {
+    const run = aiRun;
+    run.rows = aiChanges(run);
+    const body = $("#ai-body"), foot = $("#ai-foot");
+    const errorNote = run.error ? `<p class="ai-error">${run.failed ? `${run.failed} book${run.failed === 1 ? "" : "s"} couldn't be sorted: ` : ""}${esc(run.error)}</p>` : "";
+    if (!run.rows.length) {
+      body.innerHTML = errorNote + `<div class="dup-empty"><h3>${run.suggestions.size ? "Nothing to change" : "No suggestions"}</h3><p>${run.suggestions.size ? "The AI agrees with how these books are sorted already." : "The AI didn't return suggestions for these books."}</p></div>`;
+      foot.innerHTML = `<span class="spacer"></span><button type="button" class="btn" data-ai-run="back">Back</button><button type="button" class="btn primary" data-close-ai>Done</button>`;
+      return;
+    }
+    const arrow = (from, to) => `${from ? `<span class="from">${esc(from)}</span> → ` : ""}<span class="to">${esc(to)}</span>`;
+    body.innerHTML = errorNote + `<p class="ai-summary"><strong>${run.rows.length} book${run.rows.length === 1 ? "" : "s"}</strong> with suggestions (of ${run.done} checked). Untick anything you don't want; low-confidence suggestions start unticked.</p>` +
+      run.rows.map((r, i) => {
+        const local = coverUrls.get(r.id);
+        const img = r.book.hideCover ? "" : local || r.book.cover;
+        return `
+        <label class="ai-row">
+          <input type="checkbox" data-ai-row="${i}"${r.s.confidence === "low" ? "" : " checked"} />
+          <span class="dup-thumb" style="--hue:${hueFor(r.book.title + r.book.author)}">${img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer" data-cover />` : ""}</span>
+          <span class="ai-change">
+            <strong>${r.change.title ? arrow(r.book.title, r.change.title) : esc(r.book.title)}</strong>
+            <span>${r.change.author ? arrow(r.book.author, r.change.author) : esc(r.book.author || "Unknown author")}</span>
+            ${r.change.genre ? `<span>Genre: ${arrow(r.book.genre || "none", r.change.genre)}</span>` : ""}
+            ${r.change.tags ? `<span>Tags: <span class="to">+ ${esc(r.change.tags.join(", "))}</span></span>` : ""}
+          </span>
+          <span class="ai-conf ${r.s.confidence}">${r.s.confidence}</span>
+        </label>`;
+      }).join("");
+    foot.innerHTML = `
+      <button type="button" class="btn link" data-ai-run="all">Select all</button>
+      <button type="button" class="btn link" data-ai-run="none">Select none</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-close-ai>Cancel</button>
+      <button type="button" class="btn primary" data-ai-run="apply" id="ai-apply">Apply selected</button>`;
+    updateAiApplyLabel();
+  }
+  function updateAiApplyLabel() {
+    const btn = $("#ai-apply");
+    if (!btn) return;
+    const n = aiDialog.querySelectorAll("[data-ai-row]:checked").length;
+    btn.textContent = `Apply ${n} suggestion${n === 1 ? "" : "s"}`;
+    btn.disabled = !n;
+  }
+
+  function applyAi() {
+    const chosen = Array.from(aiDialog.querySelectorAll("[data-ai-row]:checked")).map((i) => aiRun.rows[Number(i.dataset.aiRow)]);
+    const undo = [];
+    for (const r of chosen) {
+      const idx = books.findIndex((b) => b.id === r.id);
+      if (idx < 0) continue;
+      const cur = books[idx];
+      undo.push({ id: cur.id, genre: cur.genre, tags: cur.tags.slice(), title: cur.title, author: cur.author });
+      const patch = {};
+      if (r.change.genre) patch.genre = r.change.genre;
+      if (r.change.tags) patch.tags = [...cur.tags, ...r.change.tags];
+      if (r.change.title) patch.title = r.change.title;
+      if (r.change.author) patch.author = r.change.author;
+      books[idx] = L.normalizeBook(patch, cur);
+    }
+    save();
+    render();
+    aiDialog.close();
+    toast(`AI suggestions applied to ${undo.length} book${undo.length === 1 ? "" : "s"}.`, {
+      label: "Undo",
+      run: () => {
+        for (const u of undo) {
+          const i = books.findIndex((b) => b.id === u.id);
+          if (i >= 0) books[i] = L.normalizeBook({ genre: u.genre, tags: u.tags, title: u.title, author: u.author }, books[i]);
+        }
+        save();
+        render();
+      },
+    });
+  }
+
+  function onAiDialogClick(e) {
+    if (e.target === aiDialog || e.target.closest("[data-close-ai]")) { aiDialog.close(); return; }
+    const btn = e.target.closest("[data-ai-run]");
+    if (!btn) return;
+    switch (btn.dataset.aiRun) {
+      case "settings": aiDialog.close(); openSettings("ai"); break;
+      case "start": startAiSort(); break;
+      case "stop": if (aiRun) { aiRun.cancelled = true; btn.disabled = true; btn.textContent = "Stopping…"; } break;
+      case "back": aiRun = null; renderAiSetup(); break;
+      case "all": aiDialog.querySelectorAll("[data-ai-row]").forEach((i) => { i.checked = true; }); updateAiApplyLabel(); break;
+      case "none": aiDialog.querySelectorAll("[data-ai-row]").forEach((i) => { i.checked = false; }); updateAiApplyLabel(); break;
+      case "apply": applyAi(); break;
+    }
   }
 
   // ---------- Duplicates ----------
@@ -1141,7 +2136,7 @@
     const trash = desktop && $("#dup-trash").checked;
     const withFiles = trash ? removing.filter((b) => desktopLocation(b)) : [];
     if (withFiles.length && !confirm(`Move ${withFiles.length} file${withFiles.length === 1 ? "" : "s"} to the Recycle Bin?\n\n` +
-      withFiles.map((b) => "• " + b.filePath).join("\n") + "\n\nYou can restore them from the Recycle Bin if needed.")) return;
+      withFiles.map((b) => "• " + b.filePath).join("\n") + "\n\nYou can restore them from the Recycle Bin if needed. Note: network drives often have no Recycle Bin, so files there may be deleted permanently.")) return;
     const backup = books.slice();
     if (keeperId) {
       const idx = books.findIndex((b) => b.id === keeperId);
@@ -1202,6 +2197,8 @@
       "delete-all": clearAll,
       duplicates: openDuplicates,
       folders: () => openSettings("folders"),
+      "sync-now": () => (sync.enabled ? syncNow({ quiet: false }) : openSettings("sync")),
+      "ai-sort": () => openAiDialog(),
       find: () => { const el = $("#search"); el.focus(); el.select(); },
       settings: () => openSettings(value),
       view: () => setPref("view", value === "list" ? "list" : "grid"),
@@ -1262,6 +2259,12 @@
     const g = S.classifyGenre(c.subjects);
     if (g.genre && (g.strong || !f.genre.value)) f.genre.value = g.genre;
     appliedCandidate = true;
+    if (c.cover) {
+      clearPendingCover();
+      const book = editingId ? books.find((b) => b.id === editingId) : null;
+      if (book && book.customCover) pendingCover = { kind: "url" };
+    }
+    refreshCoverPreview();
     $("#candidates").hidden = true;
     $("#lookup-status").textContent = `Using “${c.title}”. Review the details and save.`;
     $("#lookup-status").className = "hint";
@@ -1375,6 +2378,7 @@
       "export-json": exportJson,
       "refresh-files": enqueueRefresh,
       duplicates: openDuplicates,
+      "ai-sort": () => openAiDialog(),
       settings: () => openSettings(),
       "export-csv": exportCsv,
       import: () => $("#import-file").click(),
@@ -1417,6 +2421,13 @@
       const loc = b && desktopLocation(b);
       if (loc) { const err = await desktop.showInFolder(loc.root, loc.relPath); if (err) toast(err); }
     });
+    $("#btn-download").addEventListener("click", () => {
+      const b = books.find((x) => x.id === editingId);
+      if (!b) return;
+      if (localCopy(b)) { const c = localCopy(b); desktop.showInFolder(c.root, c.relPath); return; }
+      dialog.close();
+      downloadBook(b);
+    });
     $("#btn-read").addEventListener("click", () => {
       const b = books.find((x) => x.id === editingId);
       if (b) readBook(b);
@@ -1434,7 +2445,7 @@
 
     // Keyboard shortcuts: "/" focuses search, "n" adds a book.
     document.addEventListener("keydown", (e) => {
-      if (dialog.open || settingsDialog.open || dupDialog.open || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (dialog.open || settingsDialog.open || dupDialog.open || aiDialog.open || !ctxMenu.hidden || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
       if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
       else if (e.key === "n") { e.preventDefault(); openDialog(null); }
@@ -1463,8 +2474,39 @@
   dupDialog.addEventListener("click", onDuplicatesClick);
   $$("[data-close]", dupDialog).forEach((b) => b.addEventListener("click", () => dupDialog.close()));
   if (desktop && desktop.onMenu) desktop.onMenu(handleMenu);
+  if (desktop) {
+    $("#sync-settings").addEventListener("click", onSyncSettingsClick);
+    $("#ai-settings").addEventListener("click", onAiSettingsClick);
+    $("#ai-settings").addEventListener("change", onAiSettingsChange);
+    $("#btn-ai").addEventListener("click", () => openAiDialog());
+    aiDialog.addEventListener("click", onAiDialogClick);
+    aiDialog.addEventListener("change", (e) => { if (e.target.matches("[data-ai-row]")) updateAiApplyLabel(); });
+    aiDialog.addEventListener("close", () => { if (aiRun) aiRun.cancelled = true; aiRun = null; });
+    $("#sync-indicator").addEventListener("click", () => openSettings("sync"));
+    desktop.onDownloadProgress(({ bookId, done, total }) => {
+      if (!activeDownloads.has(bookId)) return;
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      showProgress(`Downloading “${activeDownloads.get(bookId)}”… ${pct}%`, total ? done / total : null);
+      $("#progress-cancel").hidden = true;
+    });
+    window.BookReader.onProgressChange(() => scheduleSync(5000));
+    window.addEventListener("focus", () => pollSync());
+    desktop.syncConfig().then((cfg) => {
+      syncCfg = cfg;
+      if (cfg.folder) {
+        sync.enabled = true;
+        renderSyncIndicator();
+        syncNow().then(() => checkFolderAccess());
+        startPolling();
+      } else {
+        checkFolderAccess();
+      }
+    }).catch(() => {});
+  }
 
   applyTheme();
+  bindContextMenu();
+  bindCoverEditor();
   bind();
   render();
   syncMenu();

@@ -24,6 +24,53 @@ The desktop app works the same as the web version, with some extras:
 Your library is stored in `%APPDATA%\Book Organizer` (*Help → Data folder*). It is kept when you uninstall or
 upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for backups.
 
+## Cloud Sync: one library on several PCs (desktop app)
+
+Keep the library file on **Google Drive** and your book files on a **network drive**. Any PC can then browse, read, and with one click download books.
+
+**Set up (once per PC):**
+1. Install **Google Drive for desktop** (free from Google). It shows your Drive in File Explorer, usually as `G:\My Drive`. OneDrive and Dropbox folders work too.
+2. On the first PC, add your network book folder: **File → Add Folders…**. Choosing it by its network path (e.g. `\\NAS\Books`) works best, because every PC then finds it the same way.
+3. Open **Settings → Cloud Sync & Downloads…** and click **☁ Choose sync folder…**. Pick a folder on Google Drive, e.g. `G:\My Drive\Book Organizer`.
+4. On each other PC, do step 3 with **the same folder**. The libraries are combined, never overwritten. If a PC hasn't been allowed to read the network folder yet, it asks once. If that PC reaches the drive by a different path or drive letter, **Settings → Folders → Locate…** tells it where the folder is. That choice is remembered only on that PC.
+
+**What syncs:** books and everything you record about them (status, ratings, tags, notes, edits), folders, deletions, cover pictures (stored next to the library as `Book Organizer Covers`), reading positions ("Continue reading" picks up where you stopped on the other PC), and "not duplicates" choices. Appearance and other settings stay per PC.
+
+**How it works:**
+- Every change is merged book by book: the most recent edit of each book wins, and edits made on two PCs at the same time are both kept.
+- The app checks the shared file every 20 seconds and whenever its window comes back into focus. **File → Sync Now** (`Ctrl+Shift+S`) syncs immediately.
+- The **☁ Synced** button next to the search box shows the state. If Google Drive isn't available, it says **☁ Offline**: you keep working, and everything syncs when it's back.
+
+**⬇ Download to this PC:** right-click a book (or use the button in *Edit details*) to copy its file from the network drive to this PC. Downloaded books show a green **⬇ On this PC** badge and open from the local copy, so they work away from home too. **Remove from this PC** moves the local copy to the Recycle Bin; the original on the network drive is untouched. The download folder is shown in Settings, defaults to `Downloads\Book Organizer`, and can be changed there.
+
+## AI assistant: sort books with AI (desktop app)
+
+Let an AI model suggest a **genre** for each book, **tags** (such as the series and its number, a sub-genre or the audience), and **corrected titles and authors** for books whose names came from messy file names. You review every suggestion before anything changes.
+
+**Connect a provider (once, after installing):** open **Settings → AI assistant** (also under the *Settings* menu).
+
+| Provider | What you need |
+|---|---|
+| **Anthropic (Claude)** (default) | An API key from console.anthropic.com. Defaults to Claude Opus 5.5. |
+| **OpenAI** | An API key from platform.openai.com |
+| **Google Gemini** | An API key from aistudio.google.com |
+| **Ollama** | Free, runs on your own PC: install Ollama and download a model in it. Nothing leaves your PC. |
+
+1. Choose the provider. Paste your API key and click **Save key** (**Get an API key** opens the provider's page).
+2. The app loads the provider's models and picks one. Choose another in **Model** if you like.
+3. **Test connection** checks the key and model without using any credit.
+
+API keys are stored encrypted by Windows and are only used by the app's background process; the app's page never sees them. **Remove key** deletes a key from this PC.
+
+**Sort with AI:** click **✨ AI sort** in the toolbar, use **Edit → Sort with AI…** (`Ctrl+Shift+A`), or right-click a book → **✨ Sort with AI…**.
+1. Choose **which books**: those without a genre, those shown by the current search and filters, all books, or the one you right-clicked.
+2. Choose **what to suggest**: genre (from the standard list, or allow new genres), tags, and title/author corrections.
+3. Review the suggestions. Low-confidence ones start unticked. Then click **Apply**. **Undo** reverts everything at once.
+
+Books are sent in batches of 25. Only the title, author, year, file name, genre and tags are sent, never folder paths or the books themselves. Usage is billed by the provider to your account (Ollama is free).
+
+How it works: Claude is called through Anthropic's official SDK. It uses structured outputs, so the answer always has the expected shape, low effort (sorting is a simple classification task), and Anthropic's server-side refusal fallback on models that support it. Every answer from any provider is checked before it's shown. Only books that were sent, genres from the allowed list, and short tags and titles are accepted.
+
 ## Features
 
 ### Ebook folders from your computer
@@ -55,6 +102,20 @@ upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for
 - With **Settings → Use the title and cover from the book file** (on by default), the file's own title and cover always win. The internet only fills in what's missing: year, genre, ISBN, and a cover for files without one.
 - **File → Read Titles & Covers from Book Files** re-reads every file. Use it for books that were imported before this feature existed.
 - Cover thumbnails are stored locally (IndexedDB), not in your library file.
+
+### Your own book pictures
+In **Add book** / **Edit book**, the **Picture** area shows the book's current cover. You can:
+- click **📷 Upload picture…**, **drag** an image onto the window, or **paste** one (`Ctrl+V`, e.g. a photo of your copy or a screenshot). JPG, PNG, WebP, GIF and BMP work.
+- click **Remove picture** to go back to the plain generated cover.
+
+A picture you upload always takes priority over covers from the book file or the internet, and refreshing won't replace it. Typing a cover URL, or picking a match with **🔎 Find title & cover online**, replaces it. Pictures are stored on your computer (IndexedDB, resized to at most 600×900); they aren't part of the JSON/CSV export.
+
+### Right-click menu
+Right-click any book (or select it and press the Menu key / `Shift+F10`) for quick actions:
+- **📖 Read** / **Open file**, **✏️ Edit details…**, and **📂 Show in folder** (desktop app).
+- **🖼️ Remove cover picture**: the book shows its plain generated cover. The removed picture doesn't come back from online lookups or **Read Titles & Covers from Book Files**. Use **Restore cover picture** in the same menu, or set a cover URL in *Edit details*, to bring one back.
+- **🗑️ Delete from library**, with **Undo**. This doesn't touch the file.
+- **🗑️ Delete file (Recycle Bin)…** (desktop app): moves the book's file to the Recycle Bin and removes it from the library.
 
 ### Find duplicates
 **Edit → Find Duplicates…** (`Ctrl+D`), or **⋯ → Find duplicates…** in the browser, groups books that are probably the same.
@@ -127,7 +188,9 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `vendor/pdfjs/` | PDF.js, bundled into plain scripts by `npm run vendor:pdfjs` so it works from `file://` |
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
 | `test/` | Unit tests for `lib.js` and `scanner.js` |
-| `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files |
+| `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files; `sync.js` handles Cloud Sync and downloads |
+| `ai-core.js` | AI sorting without provider specifics: builds the request and JSON schema, validates the answers |
+| `electron/ai.js` | AI providers (Anthropic SDK, OpenAI, Gemini, Ollama), encrypted API keys, model lists |
 | `build/` | App icon and the NSIS installer script |
 | `scripts/make-installer.js` | Builds the Setup .exe from the packaged app |
 
