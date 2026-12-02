@@ -78,6 +78,7 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - **Titles from the files**: the app reads the title, author and ISBN embedded in EPUB and PDF files. Otherwise it reads them from the file name, understanding common patterns like `Author - Title`, `Title - Author`, `Last, First - Title`, `Title by Author`, `Title (Author)`, `Title (1999)`, ISBN-only names, and junk such as `[retail]` or `(z-lib.org)`.
 - **Titles and covers from the internet**: each book is matched on [Open Library](https://openlibrary.org), with [Google Books](https://books.google.com) as a fallback. This fills in the proper title, author, cover picture, original publication year, ISBN, page count and genre. Books that can't be matched are flagged under **Folders → "N not found online — review"**. For any book, **🔎 Find title & cover online** in the edit dialog lets you pick the right edition from a list of matches with covers.
 - **Automatic sorting**: every book is assigned a genre (Fantasy, Science fiction, Mystery, History, Computers & programming, …), and the library is grouped by genre. Genre folders you already use (e.g. `Books/Fantasy/…`) take priority, and author-named folders help identify the author. Use **Group** to regroup by author, folder, file type, status, shelf or decade.
+- **⟳ Rescan all folders** (on the main screen, or *File → Rescan All Folders*, `F5`) looks for new books in every folder at once. A folder that can't be reached right now, such as a network drive that's offline, is skipped and named in the summary; the others are still scanned.
 - **Folders** live in **Settings → Folders** (*File → Manage Folders…* in the desktop app). **Show** a folder's books, **⟳ Rescan** it to pick up new files (already-imported files are skipped), or **Remove** its books from the library. Use the **Folder** filter in the sidebar to browse one folder. Files on disk are never moved, renamed or deleted here.
 - **Open file**: open a book's file straight from its edit dialog. In Chrome and Edge this keeps working after a reload, because the browser remembers folder access. In other browsers it works until the page is reloaded, after which you re-add the folder.
 - If you already cataloged a printed copy of a book, its ebook is attached to that entry instead of creating a duplicate.
@@ -109,6 +110,8 @@ In **Add book** / **Edit book**, the **Picture** area shows the book's current c
 - click **Remove picture** to go back to the plain generated cover.
 
 A picture you upload always takes priority over covers from the book file or the internet, and refreshing won't replace it. Typing a cover URL, or picking a match with **🔎 Find title & cover online**, replaces it. Pictures are stored on your computer (IndexedDB, resized to at most 600×900); they aren't part of the JSON/CSV export.
+
+Windows such as *Edit book*, *Settings*, *Duplicates* and *Sort with AI* close only with **✕**, **Cancel** or **Save**/**Done** (or `Esc`), not by clicking outside them, so a stray click doesn't throw away your changes.
 
 ### Right-click menu
 Right-click any book (or select it and press the Menu key / `Shift+F10`) for quick actions:

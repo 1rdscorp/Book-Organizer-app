@@ -210,6 +210,7 @@ function buildMenu() {
       label: "&File",
       submenu: [
         { label: "Add Folders…", accelerator: "CmdOrCtrl+O", click: () => send("add-folders") },
+        { label: "Rescan All Folders", accelerator: "F5", click: () => send("rescan-all") },
         { label: "Manage Folders…", click: () => send("folders") },
         { label: "Sync Now", accelerator: "CmdOrCtrl+Shift+S", click: () => send("sync-now") },
         { label: "Add Book…", accelerator: "CmdOrCtrl+N", click: () => send("add-book") },
