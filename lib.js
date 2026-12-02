@@ -9,7 +9,7 @@
   const FIELDS = [
     "title", "author", "isbn", "genre", "year", "pages", "publisher",
     "status", "rating", "shelf", "tags", "notes", "cover", "addedAt", "updatedAt", "id",
-    "format", "filePath", "folderId", "fileSize", "lookup", "metaSource", "hideCover",
+    "format", "filePath", "folderId", "fileSize", "lookup", "metaSource", "hideCover", "customCover",
   ];
   const LOOKUP_STATES = ["", "pending", "matched", "unmatched"];
 
@@ -85,6 +85,8 @@
       metaSource: String(b.metaSource || ""),
       // The user removed the cover picture: show the generated cover and don't fetch/extract one again.
       hideCover: b.hideCover === true || b.hideCover === "true",
+      // The cover is a picture the user uploaded (stored locally); it wins over file and online covers.
+      customCover: b.customCover === true || b.customCover === "true",
       addedAt: b.addedAt || now,
       updatedAt: existing ? now : b.updatedAt || now,
     };

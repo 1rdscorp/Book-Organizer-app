@@ -137,3 +137,10 @@ test("hideCover survives edits and imports", () => {
   assert.equal(L.normalizeBook({ rating: 4 }, hidden).hideCover, true, "editing other fields keeps it");
   assert.equal(L.normalizeBook({ hideCover: "true" }).hideCover, true, "CSV value");
 });
+
+test("customCover is kept through edits", () => {
+  const b = L.normalizeBook({ title: "X", customCover: true });
+  assert.equal(b.customCover, true);
+  assert.equal(L.normalizeBook({ notes: "n" }, b).customCover, true);
+  assert.equal(L.normalizeBook({ customCover: false }, b).customCover, false);
+});

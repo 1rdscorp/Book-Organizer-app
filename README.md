@@ -56,6 +56,13 @@ upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for
 - **File → Read Titles & Covers from Book Files** re-reads every file. Use it for books that were imported before this feature existed.
 - Cover thumbnails are stored locally (IndexedDB), not in your library file.
 
+### Your own book pictures
+In **Add book** / **Edit book**, the **Picture** area shows the book's current cover. You can:
+- click **📷 Upload picture…**, **drag** an image onto the window, or **paste** one (`Ctrl+V`, e.g. a photo of your copy or a screenshot). JPG, PNG, WebP, GIF and BMP work.
+- click **Remove picture** to go back to the plain generated cover.
+
+A picture you upload always takes priority over covers from the book file or the internet, and refreshing won't replace it. Typing a cover URL, or picking a match with **🔎 Find title & cover online**, replaces it. Pictures are stored on your computer (IndexedDB, resized to at most 600×900); they aren't part of the JSON/CSV export.
+
 ### Right-click menu
 Right-click any book (or select it and press the Menu key / `Shift+F10`) for quick actions:
 - **📖 Read** / **Open file**, **✏️ Edit details…**, and **📂 Show in folder** (desktop app).

@@ -494,3 +494,18 @@ dialog.wide { width: min(860px, calc(100vw - 24px)); }
 .ctx-menu button.danger { color: var(--danger); }
 .ctx-menu button[disabled] { opacity: .45; cursor: default; }
 .ctx-sep { height: 1px; background: var(--border); margin: 4px 2px; }
+
+/* ---------- Picture in the Add/Edit window ---------- */
+.cover-edit { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.cover-preview {
+  width: 96px; aspect-ratio: 2 / 3; flex: none; border-radius: 6px; overflow: hidden;
+  background: var(--surface-2); border: 2px dashed var(--border);
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  color: var(--muted); font-size: 12px; padding: 4px;
+}
+.cover-preview:has(img:not([hidden])) { border-style: solid; padding: 0; }
+.cover-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover-preview.drag { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface-2)); }
+.cover-edit-actions { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.cover-edit-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.cover-edit-actions .hint { margin: 0; }

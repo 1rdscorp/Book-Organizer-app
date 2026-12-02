@@ -84,7 +84,7 @@
   function coverHtml(b) {
     const local = coverUrls.get(b.id) || "";
     const online = b.cover || (b.isbn ? `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(b.isbn)}-M.jpg?default=false` : "");
-    const img = b.hideCover ? "" : local && (prefs.preferFileData || !online) ? local : online || local;
+    const img = b.hideCover ? "" : b.customCover && local ? local : local && (prefs.preferFileData || !online) ? local : online || local;
     const loading = b.lookup === "pending" && !img ? " loading" : "";
     let chip = "";
     if (b.filePath) {
@@ -299,6 +299,10 @@
     form.elements.status.value = b.status || (prefs.status !== "all" ? prefs.status : "to-read");
     form.elements.tags.value = (b.tags || []).join(", ");
     setRating(b.rating || 0);
+    clearPendingCover();
+    $("#cover-edit-hint").className = "hint";
+    $("#cover-edit-hint").textContent = COVER_HINT;
+    refreshCoverPreview();
     dialog.showModal();
     (book ? form.elements.title : form.elements.isbn).focus();
   }
@@ -309,7 +313,7 @@
     return data;
   }
 
-  function onSubmit(e) {
+  async function onSubmit(e) {
     e.preventDefault();
     const data = readForm();
     if (!data.title.trim()) {
@@ -321,11 +325,17 @@
     }
     if (appliedCandidate) data.lookup = "matched";
     if (data.cover) data.hideCover = false;
+    const picture = pendingCover;
+    if (picture && picture.kind === "upload") Object.assign(data, { customCover: true, hideCover: false });
+    if (picture && picture.kind === "remove") Object.assign(data, { cover: "", customCover: false, hideCover: true });
+    if (picture && picture.kind === "url") Object.assign(data, { customCover: false, hideCover: false });
+    let savedId;
     if (editingId) {
       const idx = books.findIndex((b) => b.id === editingId);
       if (idx < 0) { dialog.close(); return; }
       if (!appliedCandidate && books[idx].lookup === "unmatched") data.lookup = ""; // reviewed by the user
       books[idx] = L.normalizeBook(data, books[idx]);
+      savedId = books[idx].id;
       toast(`Updated “${books[idx].title}”`);
     } else {
       const nb = L.normalizeBook(data);
@@ -333,11 +343,123 @@
         (b.title.toLowerCase() === nb.title.toLowerCase() && b.author.toLowerCase() === nb.author.toLowerCase()));
       if (dup && !confirm(`“${dup.title}” is already in your library. Add another copy anyway?`)) return;
       books.push(nb);
+      savedId = nb.id;
       toast(`Added “${nb.title}”`);
     }
+    if (picture && picture.kind === "upload") await putCoverThumb(savedId, picture.blob);
+    if (picture && (picture.kind === "remove" || picture.kind === "url")) dropCoverThumb(savedId);
     save();
     dialog.close();
     render();
+  }
+
+  // ---------- Picture in the Add/Edit window ----------
+  const COVER_HINT = "You can also drag a picture onto this window or paste one (Ctrl+V). JPG, PNG, WebP or GIF.";
+  // Applied on Save: { kind: "upload", blob, url } | { kind: "remove" } | { kind: "url" } (a cover link replaces an uploaded picture) | null
+  let pendingCover = null;
+  function clearPendingCover() {
+    if (pendingCover && pendingCover.url) URL.revokeObjectURL(pendingCover.url);
+    pendingCover = null;
+  }
+  function showCoverPreview(src) {
+    const img = $("#cover-preview-img");
+    img.hidden = !src;
+    if (src) img.src = src; else img.removeAttribute("src");
+    $("#cover-preview-empty").hidden = !!src;
+    $("#btn-cover-remove").disabled = !src;
+  }
+  /** What the book will look like after Save: a new upload, a removal, an uploaded/file picture, or the cover URL. */
+  function refreshCoverPreview() {
+    if (pendingCover && pendingCover.kind === "upload") return showCoverPreview(pendingCover.url);
+    if (pendingCover && pendingCover.kind === "remove") return showCoverPreview("");
+    if (pendingCover && pendingCover.kind === "url") return showCoverPreview(form.elements.cover.value.trim());
+    const book = editingId ? books.find((b) => b.id === editingId) : null;
+    const local = book ? coverUrls.get(book.id) : "";
+    const url = form.elements.cover.value.trim();
+    if (book && book.customCover && local) return showCoverPreview(local);
+    if (/^https?:\/\//i.test(url) && (!book || book.cover === url || !book.hideCover)) return showCoverPreview(url);
+    if (book && !book.hideCover && local) return showCoverPreview(local);
+    return showCoverPreview("");
+  }
+  function coverHint(text, isError) {
+    const el = $("#cover-edit-hint");
+    el.textContent = text;
+    el.className = isError ? "hint error" : "hint";
+  }
+  async function acceptCoverImage(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type || "") && !/\.(jpe?g|png|webp|gif|bmp)$/i.test(file.name || "")) {
+      coverHint("That file isn't a picture. Use a JPG, PNG, WebP or GIF image.", true);
+      return;
+    }
+    if (file.size > 40 * 1024 * 1024) { coverHint("That picture is too large (over 40 MB).", true); return; }
+    let thumb = null;
+    try { thumb = await makeThumbnail(file, 600, 900); } catch { thumb = null; }
+    if (!thumb) { coverHint("Couldn't read that picture. Try a JPG or PNG image.", true); return; }
+    clearPendingCover();
+    pendingCover = { kind: "upload", blob: thumb, url: URL.createObjectURL(thumb) };
+    refreshCoverPreview();
+    coverHint("New picture added — click Save to keep it.");
+  }
+  async function putCoverThumb(id, thumb) {
+    try {
+      await coverSet(id, thumb);
+      const old = coverUrls.get(id);
+      if (old) URL.revokeObjectURL(old);
+      coverUrls.set(id, URL.createObjectURL(thumb));
+    } catch {
+      toast("Couldn't save the picture — browser storage may be full or unavailable.");
+    }
+  }
+  function dropCoverThumb(id) {
+    coverDel(id);
+    const url = coverUrls.get(id);
+    if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
+  }
+  function bindCoverEditor() {
+    const fileInput = $("#cover-file");
+    $("#btn-cover-upload").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+      acceptCoverImage(fileInput.files[0]);
+      fileInput.value = "";
+    });
+    $("#btn-cover-remove").addEventListener("click", () => {
+      clearPendingCover();
+      pendingCover = { kind: "remove" };
+      form.elements.cover.value = "";
+      refreshCoverPreview();
+      coverHint("Picture will be removed when you click Save.");
+    });
+    form.elements.cover.addEventListener("input", () => {
+      const url = form.elements.cover.value.trim();
+      const book = editingId ? books.find((b) => b.id === editingId) : null;
+      if (pendingCover && pendingCover.kind !== "upload") clearPendingCover();
+      // Typing a new cover link replaces an uploaded picture.
+      if (book && book.customCover && /^https?:\/\//i.test(url) && url !== book.cover && !pendingCover) pendingCover = { kind: "url" };
+      refreshCoverPreview();
+    });
+    // Drop a picture anywhere on the window.
+    const preview = $("#cover-preview");
+    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+    dialog.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); preview.classList.add("drag"); } });
+    dialog.addEventListener("dragleave", (e) => { if (!dialog.contains(e.relatedTarget)) preview.classList.remove("drag"); });
+    dialog.addEventListener("drop", (e) => {
+      preview.classList.remove("drag");
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      const file = Array.from(e.dataTransfer.files || []).find((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name));
+      if (file) acceptCoverImage(file);
+      else coverHint("Drop a picture file (JPG, PNG, WebP or GIF).", true);
+    });
+    // Paste a picture (e.g. copied from a web page or a screenshot).
+    document.addEventListener("paste", (e) => {
+      if (!dialog.open || !e.clipboardData) return;
+      const item = Array.from(e.clipboardData.items || []).find((i) => i.kind === "file" && /^image\//.test(i.type));
+      if (!item) return; // plain text pastes into the focused field as usual
+      e.preventDefault();
+      acceptCoverImage(item.getAsFile());
+    });
+    dialog.addEventListener("close", clearPendingCover);
   }
 
   function deleteBook(id) {
@@ -359,7 +481,7 @@
     if (idx < 0) return;
     const before = books[idx];
     const thumb = await idbRequest("readonly", (st) => st.get(id), "covers").catch(() => null);
-    books[idx] = L.normalizeBook({ cover: "", hideCover: true }, before);
+    books[idx] = L.normalizeBook({ cover: "", hideCover: true, customCover: false }, before);
     coverDel(id);
     const url = coverUrls.get(id);
     if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
@@ -370,7 +492,7 @@
       run: async () => {
         const j = books.findIndex((b) => b.id === id);
         if (j < 0) return;
-        books[j] = L.normalizeBook({ cover: before.cover, hideCover: before.hideCover }, books[j]);
+        books[j] = L.normalizeBook({ cover: before.cover, hideCover: before.hideCover, customCover: before.customCover }, books[j]);
         if (thumb) {
           await coverSet(id, thumb).catch(() => {});
           coverUrls.set(id, URL.createObjectURL(thumb));
@@ -675,11 +797,11 @@
     } catch { /* IndexedDB unavailable: online covers only */ }
   }
 
-  async function makeThumbnail(blob) {
+  async function makeThumbnail(blob, maxW = 360, maxH = 540) {
     const bmp = await createImageBitmap(blob);
     try {
       if (bmp.width < 40 || bmp.height < 40) return null; // placeholder pixels, not a real cover
-      const scale = Math.min(1, 360 / bmp.width, 540 / bmp.height);
+      const scale = Math.min(1, maxW / bmp.width, maxH / bmp.height);
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(bmp.width * scale));
       canvas.height = Math.max(1, Math.round(bmp.height * scale));
@@ -892,7 +1014,7 @@
           (meta.author && normKey(b.title) === normKey(meta.title) && normKey(b.author) === normKey(meta.author))));
         if (twin) {
           Object.assign(twin, fileFields);
-          if (meta.coverBlob && !twin.hideCover && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
+          if (meta.coverBlob && !twin.hideCover && !twin.customCover && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
           linked++;
           continue;
         }
@@ -1190,7 +1312,7 @@
       for (const k of ["isbn", "year", "publisher", "pages"]) if (!cur[k] && meta[k]) patch[k] = meta[k];
       if (Object.keys(patch).some((k) => k !== "metaSource")) changed++;
       if (Object.keys(patch).length) books[idx] = L.normalizeBook(patch, cur);
-      if (meta.coverBlob && !cur.hideCover && (await storeCover(b.id, meta.coverBlob))) covers++;
+      if (meta.coverBlob && !cur.hideCover && !cur.customCover && (await storeCover(b.id, meta.coverBlob))) covers++;
       if (done % 10 === 0) { scheduleSave(); scheduleRender(); }
     }
     currentJob = null;
@@ -1413,6 +1535,12 @@
     const g = S.classifyGenre(c.subjects);
     if (g.genre && (g.strong || !f.genre.value)) f.genre.value = g.genre;
     appliedCandidate = true;
+    if (c.cover) {
+      clearPendingCover();
+      const book = editingId ? books.find((b) => b.id === editingId) : null;
+      if (book && book.customCover) pendingCover = { kind: "url" };
+    }
+    refreshCoverPreview();
     $("#candidates").hidden = true;
     $("#lookup-status").textContent = `Using “${c.title}”. Review the details and save.`;
     $("#lookup-status").className = "hint";
@@ -1617,6 +1745,7 @@
 
   applyTheme();
   bindContextMenu();
+  bindCoverEditor();
   bind();
   render();
   syncMenu();

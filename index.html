@@ -107,6 +107,21 @@
       </header>
 
       <div class="dialog-body">
+        <div class="cover-edit" id="cover-edit">
+          <div class="cover-preview" id="cover-preview" title="Drop or paste a picture here">
+            <img id="cover-preview-img" alt="Book picture" hidden />
+            <span id="cover-preview-empty">No picture</span>
+          </div>
+          <div class="cover-edit-actions">
+            <strong>Picture</strong>
+            <div class="cover-edit-buttons">
+              <button type="button" class="btn" id="btn-cover-upload">📷 Upload picture…</button>
+              <button type="button" class="btn" id="btn-cover-remove">Remove picture</button>
+            </div>
+            <p class="hint" id="cover-edit-hint">You can also drag a picture onto this window or paste one (Ctrl+V). JPG, PNG, WebP or GIF.</p>
+          </div>
+          <input type="file" id="cover-file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden />
+        </div>
         <div class="isbn-row">
           <label class="grow">ISBN
             <input name="isbn" inputmode="numeric" placeholder="e.g. 9780141439518" />
