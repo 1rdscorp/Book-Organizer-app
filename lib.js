@@ -9,7 +9,7 @@
   const FIELDS = [
     "title", "author", "isbn", "genre", "year", "pages", "publisher",
     "status", "rating", "shelf", "tags", "notes", "cover", "addedAt", "updatedAt", "id",
-    "format", "filePath", "folderId", "fileSize", "lookup", "metaSource",
+    "format", "filePath", "folderId", "fileSize", "lookup", "metaSource", "hideCover",
   ];
   const LOOKUP_STATES = ["", "pending", "matched", "unmatched"];
 
@@ -83,6 +83,8 @@
       fileSize: toInt(b.fileSize, 0, Number.MAX_SAFE_INTEGER),
       lookup: LOOKUP_STATES.includes(b.lookup) ? b.lookup : "",
       metaSource: String(b.metaSource || ""),
+      // The user removed the cover picture: show the generated cover and don't fetch/extract one again.
+      hideCover: b.hideCover === true || b.hideCover === "true",
       addedAt: b.addedAt || now,
       updatedAt: existing ? now : b.updatedAt || now,
     };

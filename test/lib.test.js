@@ -128,3 +128,12 @@ test("mergeDuplicateInto keeps the best rating/status and unions tags and notes"
   assert.equal(merged.shelf, "Study");
   assert.equal(merged.isbn, "9780141439587");
 });
+
+test("hideCover survives edits and imports", () => {
+  const b = L.normalizeBook({ title: "X", cover: "https://example.com/c.jpg" });
+  assert.equal(b.hideCover, false);
+  const hidden = L.normalizeBook({ cover: "", hideCover: true }, b);
+  assert.equal(hidden.hideCover, true);
+  assert.equal(L.normalizeBook({ rating: 4 }, hidden).hideCover, true, "editing other fields keeps it");
+  assert.equal(L.normalizeBook({ hideCover: "true" }).hideCover, true, "CSV value");
+});

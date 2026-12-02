@@ -84,7 +84,7 @@
   function coverHtml(b) {
     const local = coverUrls.get(b.id) || "";
     const online = b.cover || (b.isbn ? `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(b.isbn)}-M.jpg?default=false` : "");
-    const img = local && (prefs.preferFileData || !online) ? local : online || local;
+    const img = b.hideCover ? "" : local && (prefs.preferFileData || !online) ? local : online || local;
     const loading = b.lookup === "pending" && !img ? " loading" : "";
     let chip = "";
     if (b.filePath) {
@@ -320,6 +320,7 @@
       return;
     }
     if (appliedCandidate) data.lookup = "matched";
+    if (data.cover) data.hideCover = false;
     if (editingId) {
       const idx = books.findIndex((b) => b.id === editingId);
       if (idx < 0) { dialog.close(); return; }
@@ -350,6 +351,156 @@
       label: "Undo",
       run: () => { books.splice(idx, 0, removed); save(); render(); },
     });
+  }
+
+  // ---------- Covers: remove / restore ----------
+  async function removeCover(id) {
+    const idx = books.findIndex((b) => b.id === id);
+    if (idx < 0) return;
+    const before = books[idx];
+    const thumb = await idbRequest("readonly", (st) => st.get(id), "covers").catch(() => null);
+    books[idx] = L.normalizeBook({ cover: "", hideCover: true }, before);
+    coverDel(id);
+    const url = coverUrls.get(id);
+    if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
+    save();
+    render();
+    toast(`Removed the cover of “${before.title}”`, {
+      label: "Undo",
+      run: async () => {
+        const j = books.findIndex((b) => b.id === id);
+        if (j < 0) return;
+        books[j] = L.normalizeBook({ cover: before.cover, hideCover: before.hideCover }, books[j]);
+        if (thumb) {
+          await coverSet(id, thumb).catch(() => {});
+          coverUrls.set(id, URL.createObjectURL(thumb));
+        }
+        save();
+        render();
+      },
+    });
+  }
+
+  /** Undo a removed cover: show the online cover again and re-read the picture from the book file. */
+  async function restoreCover(id) {
+    const idx = books.findIndex((b) => b.id === id);
+    if (idx < 0) return;
+    books[idx] = L.normalizeBook({ hideCover: false }, books[idx]);
+    save();
+    render();
+    const book = books[idx];
+    if (!book.filePath) return;
+    const file = await getBookFile(book);
+    if (!file) return;
+    const meta = await readBookFile(file, book.filePath);
+    if (meta.coverBlob && (await storeCover(id, meta.coverBlob))) render();
+  }
+
+  /** Delete a book's file (Recycle Bin, desktop app only) and remove it from the library. */
+  async function deleteBookFile(id) {
+    const book = books.find((b) => b.id === id);
+    const loc = book && desktopLocation(book);
+    if (!loc) return;
+    if (!confirm(`Move this file to the Recycle Bin and remove the book from your library?\n\n${book.filePath}\n\nYou can restore the file from the Recycle Bin.`)) return;
+    const err = await desktop.trashFile(loc.root, loc.relPath);
+    if (err) { toast("Couldn't move the file: " + err); return; }
+    books = books.filter((b) => b.id !== id);
+    save();
+    render();
+    cleanupRemoved([id]);
+    toast(`“${book.title}” moved to the Recycle Bin`);
+  }
+
+  // ---------- Right-click menu on books ----------
+  const ctxMenu = $("#ctx-menu");
+  let ctxBookId = null;
+  let ctxReturnFocus = null;
+  let ctxOpenedAt = 0;
+
+  function openContextMenu(book, x, y, returnFocus) {
+    ctxBookId = book.id;
+    ctxReturnFocus = returnFocus || null;
+    ctxOpenedAt = Date.now();
+    const hasFile = !!book.filePath;
+    const inApp = hasFile && prefs.openWith !== "system" && window.BookReader.canRead(book.format);
+    const hasCover = !book.hideCover && !!(coverUrls.get(book.id) || book.cover || book.isbn);
+    const items = [
+      hasFile && { act: "open", label: inApp ? "📖 Read" : "Open file" },
+      { act: "edit", label: "✏️ Edit details…" },
+      desktopLocation(book) && { act: "show", label: "📂 Show in folder" },
+      "sep",
+      book.hideCover ? { act: "restore-cover", label: "🖼️ Restore cover picture" } : { act: "remove-cover", label: "🖼️ Remove cover picture", disabled: !hasCover },
+      "sep",
+      { act: "delete", label: "🗑️ Delete from library", danger: true },
+      desktopLocation(book) && { act: "delete-file", label: "🗑️ Delete file (Recycle Bin)…", danger: true },
+    ].filter(Boolean);
+    ctxMenu.innerHTML = `<div class="ctx-title">${esc(book.title)}</div>` + items.map((it) => it === "sep"
+      ? `<div class="ctx-sep" role="separator"></div>`
+      : `<button type="button" role="menuitem" data-ctx="${it.act}" class="${it.danger ? "danger" : ""}"${it.disabled ? " disabled" : ""}>${it.label}</button>`).join("");
+    ctxMenu.hidden = false;
+    // Keep the menu on screen.
+    const r = ctxMenu.getBoundingClientRect();
+    ctxMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + "px";
+    ctxMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + "px";
+    const first = ctxMenu.querySelector("button:not([disabled])");
+    if (first) first.focus();
+  }
+  function closeContextMenu(restoreFocus) {
+    if (ctxMenu.hidden) return;
+    ctxMenu.hidden = true;
+    ctxBookId = null;
+    if (restoreFocus && ctxReturnFocus && document.contains(ctxReturnFocus)) ctxReturnFocus.focus();
+  }
+  function onContextAction(act) {
+    const book = books.find((b) => b.id === ctxBookId);
+    closeContextMenu(false);
+    if (!book) return;
+    switch (act) {
+      case "open": openBook(book); break;
+      case "edit": openDialog(book); break;
+      case "show": {
+        const loc = desktopLocation(book);
+        if (loc) desktop.showInFolder(loc.root, loc.relPath).then((err) => err && toast(err));
+        break;
+      }
+      case "remove-cover": removeCover(book.id); break;
+      case "restore-cover": restoreCover(book.id); break;
+      case "delete": deleteBook(book.id); break;
+      case "delete-file": deleteBookFile(book.id); break;
+    }
+  }
+  function bindContextMenu() {
+    $("#books").addEventListener("contextmenu", (e) => {
+      const card = e.target.closest(".book");
+      if (!card) return;
+      const book = books.find((b) => b.id === card.dataset.id);
+      if (!book) return;
+      e.preventDefault();
+      // Opened from the keyboard (Menu key / Shift+F10): place it at the card.
+      if (e.button !== 2 && e.clientX === 0 && e.clientY === 0) {
+        const r = card.getBoundingClientRect();
+        openContextMenu(book, r.left + 12, r.top + 40, card);
+      } else {
+        openContextMenu(book, e.clientX, e.clientY, card);
+      }
+    });
+    ctxMenu.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ctx]");
+      if (btn && !btn.disabled) onContextAction(btn.dataset.ctx);
+    });
+    ctxMenu.addEventListener("keydown", (e) => {
+      const buttons = Array.from(ctxMenu.querySelectorAll("button:not([disabled])"));
+      const i = buttons.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") { e.preventDefault(); buttons[(i + 1) % buttons.length].focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length].focus(); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeContextMenu(true); }
+      else if (e.key === "Tab") { e.preventDefault(); }
+    });
+    document.addEventListener("mousedown", (e) => { if (!ctxMenu.contains(e.target)) closeContextMenu(false); }, true);
+    window.addEventListener("blur", () => closeContextMenu(false));
+    window.addEventListener("resize", () => closeContextMenu(false));
+    // Scrolling closes the menu, but not a scroll that was still finishing when it opened.
+    document.addEventListener("scroll", () => { if (Date.now() - ctxOpenedAt > 300) closeContextMenu(false); }, true);
   }
 
   // ---------- ISBN lookup (Open Library) ----------
@@ -741,7 +892,7 @@
           (meta.author && normKey(b.title) === normKey(meta.title) && normKey(b.author) === normKey(meta.author))));
         if (twin) {
           Object.assign(twin, fileFields);
-          if (meta.coverBlob && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
+          if (meta.coverBlob && !twin.hideCover && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
           linked++;
           continue;
         }
@@ -839,7 +990,7 @@
       metaSource: keepFile ? "file" : m.source,
       title: keepFile ? book.title : m.title || book.title,
       author: keepFile && book.author ? book.author : m.author || book.author,
-      cover: book.cover || m.cover,
+      cover: book.hideCover ? "" : book.cover || m.cover,
       isbn: book.isbn || m.isbn,
       year: m.year || book.year,
       pages: book.pages || m.pages,
@@ -1039,7 +1190,7 @@
       for (const k of ["isbn", "year", "publisher", "pages"]) if (!cur[k] && meta[k]) patch[k] = meta[k];
       if (Object.keys(patch).some((k) => k !== "metaSource")) changed++;
       if (Object.keys(patch).length) books[idx] = L.normalizeBook(patch, cur);
-      if (meta.coverBlob && (await storeCover(b.id, meta.coverBlob))) covers++;
+      if (meta.coverBlob && !cur.hideCover && (await storeCover(b.id, meta.coverBlob))) covers++;
       if (done % 10 === 0) { scheduleSave(); scheduleRender(); }
     }
     currentJob = null;
@@ -1434,7 +1585,7 @@
 
     // Keyboard shortcuts: "/" focuses search, "n" adds a book.
     document.addEventListener("keydown", (e) => {
-      if (dialog.open || settingsDialog.open || dupDialog.open || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (dialog.open || settingsDialog.open || dupDialog.open || !ctxMenu.hidden || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
       if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
       else if (e.key === "n") { e.preventDefault(); openDialog(null); }
@@ -1465,6 +1616,7 @@
   if (desktop && desktop.onMenu) desktop.onMenu(handleMenu);
 
   applyTheme();
+  bindContextMenu();
   bind();
   render();
   syncMenu();

@@ -56,6 +56,13 @@ upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for
 - **File → Read Titles & Covers from Book Files** re-reads every file. Use it for books that were imported before this feature existed.
 - Cover thumbnails are stored locally (IndexedDB), not in your library file.
 
+### Right-click menu
+Right-click any book (or select it and press the Menu key / `Shift+F10`) for quick actions:
+- **📖 Read** / **Open file**, **✏️ Edit details…**, and **📂 Show in folder** (desktop app).
+- **🖼️ Remove cover picture**: the book shows its plain generated cover. The removed picture doesn't come back from online lookups or **Read Titles & Covers from Book Files**. Use **Restore cover picture** in the same menu, or set a cover URL in *Edit details*, to bring one back.
+- **🗑️ Delete from library**, with **Undo**. This doesn't touch the file.
+- **🗑️ Delete file (Recycle Bin)…** (desktop app): moves the book's file to the Recycle Bin and removes it from the library.
+
 ### Find duplicates
 **Edit → Find Duplicates…** (`Ctrl+D`), or **⋯ → Find duplicates…** in the browser, groups books that are probably the same.
 
