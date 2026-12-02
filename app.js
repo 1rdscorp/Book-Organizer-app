@@ -11,6 +11,14 @@
   // ---------- State ----------
   let books = load();
   let folders = loadFolders();
+  // Deleted books/folders ({ id: deletedAt }, folders as "folder:<id>") so deletions reach other synced PCs.
+  let deleted = loadDeleted();
+  let knownIds = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+  // Per-PC settings that never sync: where each folder is on this PC, and books downloaded to it.
+  const FOLDER_PATHS_KEY = "book-organizer:folder-paths";
+  const DOWNLOADS_KEY = "book-organizer:downloads";
+  const sync = { enabled: false, busy: false, again: false, lastMtime: 0, timer: null, poll: null, status: "off", message: "", lastSyncAt: null, savedBy: "", savedAt: "" };
+  let syncCfg = { folder: "", libraryFile: "", downloadDir: "", computer: "" };
   const prefs = Object.assign(
     { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false,
       autoLookup: true, preferFileData: true, openWith: "reader", theme: "system" },
@@ -37,7 +45,37 @@
     const data = safeParse(storageGet(STORAGE_KEY));
     return (data && Array.isArray(data.folders) ? data.folders : []).filter((f) => f && f.id && f.name);
   }
-  function save() { storageSet(STORAGE_KEY, JSON.stringify({ version: 2, books, folders })); }
+  function loadDeleted() {
+    const data = safeParse(storageGet(STORAGE_KEY));
+    return data && data.deleted && typeof data.deleted === "object" ? data.deleted : {};
+  }
+  /** Record books/folders that disappeared since the last save; a restored one (Undo) beats its deletion. */
+  function trackDeletions() {
+    const now = new Date().toISOString();
+    const present = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+    for (const id of knownIds) if (!present.has(id)) deleted[id] = now;
+    books = books.map((b) => {
+      if (!deleted[b.id]) return b;
+      const revived = b.updatedAt > deleted[b.id] ? b : L.normalizeBook({}, b);
+      delete deleted[b.id];
+      return revived;
+    });
+    for (const f of folders) {
+      const key = "folder:" + f.id;
+      if (!deleted[key]) continue;
+      if (!((f.updatedAt || f.addedAt || "") > deleted[key])) f.updatedAt = now;
+      delete deleted[key];
+    }
+    knownIds = present;
+  }
+  function saveLocal() {
+    trackDeletions();
+    storageSet(STORAGE_KEY, JSON.stringify({ version: 3, books, folders, deleted }));
+  }
+  function save() {
+    saveLocal();
+    scheduleSync();
+  }
   let saveTimer;
   function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 500); }
   let renderTimer = null;
@@ -64,6 +102,14 @@
       });
     }
   }
+
+  const folderPaths = safeParse(storageGet(FOLDER_PATHS_KEY)) || {};
+  const saveFolderPaths = () => storageSet(FOLDER_PATHS_KEY, JSON.stringify(folderPaths));
+  /** Where a folder is on this PC (a synced library may list it under another PC's drive letter). */
+  const folderPath = (f) => (f && (folderPaths[f.id] || f.path)) || "";
+  const downloads = safeParse(storageGet(DOWNLOADS_KEY)) || {};
+  const saveDownloads = () => storageSet(DOWNLOADS_KEY, JSON.stringify(downloads));
+  const localCopy = (book) => (desktop && book && downloads[book.id] ? downloads[book.id] : null);
 
   // ---------- Helpers ----------
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -94,6 +140,7 @@
     }
     return `<div class="cover${loading}" style="--hue:${hueFor(b.title + b.author)}">
       ${b.format ? `<span class="fmt">${esc(b.format.toUpperCase())}</span>` : ""}
+      ${localCopy(b) ? `<span class="dl-badge" title="Downloaded to this PC">⬇ On this PC</span>` : ""}
       ${chip}
       <div class="c-title">${esc(b.title)}</div>
       <div class="c-author">${esc(b.author)}</div>
@@ -285,6 +332,8 @@
       $("#file-path").textContent = book.filePath;
       $("#file-path").title = book.filePath;
       $("#btn-show-file").hidden = !desktopLocation(book);
+      $("#btn-download").hidden = !desktopLocation(book);
+      $("#btn-download").textContent = localCopy(book) ? "✓ On this PC" : "⬇ Download to this PC";
       const readable = window.BookReader.canRead(book.format);
       const progress = readable ? window.BookReader.getProgress(book.id) : null;
       $("#btn-read").hidden = !readable;
@@ -407,6 +456,7 @@
       const old = coverUrls.get(id);
       if (old) URL.revokeObjectURL(old);
       coverUrls.set(id, URL.createObjectURL(thumb));
+      stampCover(id, thumb);
     } catch {
       toast("Couldn't save the picture — browser storage may be full or unavailable.");
     }
@@ -415,6 +465,7 @@
     coverDel(id);
     const url = coverUrls.get(id);
     if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
+    stampCover(id, null);
   }
   function bindCoverEditor() {
     const fileInput = $("#cover-file");
@@ -482,9 +533,7 @@
     const before = books[idx];
     const thumb = await idbRequest("readonly", (st) => st.get(id), "covers").catch(() => null);
     books[idx] = L.normalizeBook({ cover: "", hideCover: true, customCover: false }, before);
-    coverDel(id);
-    const url = coverUrls.get(id);
-    if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
+    dropCoverThumb(id);
     save();
     render();
     toast(`Removed the cover of “${before.title}”`, {
@@ -494,8 +543,7 @@
         if (j < 0) return;
         books[j] = L.normalizeBook({ cover: before.cover, hideCover: before.hideCover, customCover: before.customCover }, books[j]);
         if (thumb) {
-          await coverSet(id, thumb).catch(() => {});
-          coverUrls.set(id, URL.createObjectURL(thumb));
+          await putCoverThumb(id, thumb);
         }
         save();
         render();
@@ -523,7 +571,7 @@
     const book = books.find((b) => b.id === id);
     const loc = book && desktopLocation(book);
     if (!loc) return;
-    if (!confirm(`Move this file to the Recycle Bin and remove the book from your library?\n\n${book.filePath}\n\nYou can restore the file from the Recycle Bin.`)) return;
+    if (!confirm(`Move this file to the Recycle Bin and remove the book from your library?\n\n${book.filePath}\n\nYou can restore it from the Recycle Bin. Note: network drives often have no Recycle Bin, so a file there may be deleted permanently.`)) return;
     const err = await desktop.trashFile(loc.root, loc.relPath);
     if (err) { toast("Couldn't move the file: " + err); return; }
     books = books.filter((b) => b.id !== id);
@@ -550,6 +598,8 @@
       hasFile && { act: "open", label: inApp ? "📖 Read" : "Open file" },
       { act: "edit", label: "✏️ Edit details…" },
       desktopLocation(book) && { act: "show", label: "📂 Show in folder" },
+      localCopy(book) ? { act: "show-download", label: "✓ On this PC — show file" } : desktopLocation(book) && { act: "download", label: "⬇ Download to this PC" },
+      localCopy(book) && { act: "remove-download", label: "Remove from this PC" },
       "sep",
       book.hideCover ? { act: "restore-cover", label: "🖼️ Restore cover picture" } : { act: "remove-cover", label: "🖼️ Remove cover picture", disabled: !hasCover },
       "sep",
@@ -589,6 +639,9 @@
       case "restore-cover": restoreCover(book.id); break;
       case "delete": deleteBook(book.id); break;
       case "delete-file": deleteBookFile(book.id); break;
+      case "download": downloadBook(book); break;
+      case "show-download": { const c = localCopy(book); if (c) desktop.showInFolder(c.root, c.relPath).then((err) => err && toast(err)); break; }
+      case "remove-download": removeDownload(book); break;
     }
   }
   function bindContextMenu() {
@@ -819,6 +872,7 @@
       const old = coverUrls.get(bookId);
       if (old) URL.revokeObjectURL(old);
       coverUrls.set(bookId, URL.createObjectURL(thumb));
+      stampCover(bookId, thumb);
       return true;
     } catch {
       return false;
@@ -950,16 +1004,27 @@
 
   async function folderFor(name, handle, rootPath) {
     let folder = rootPath
-      ? folders.find((f) => samePath(f.path, rootPath)) || folders.find((f) => f.name === name && !f.path)
+      ? folders.find((f) => samePath(folderPath(f), rootPath)) || folders.find((f) => f.name === name && !f.path)
       : folders.find((f) => f.name === name);
+    if (!folder && rootPath) {
+      // A synced library may already list this folder under another PC's path (e.g. Z:\Books vs Y:\Books).
+      const twin = folders.find((f) => f.name === name && f.path && folderState[f.id] === "missing");
+      if (twin && confirm(`Is this the same folder as “${twin.name}” in your synced library?\n(${twin.path} on another PC)\n\nOK = use it for those books on this PC.\nCancel = add it as a separate folder.`)) {
+        folderPaths[twin.id] = rootPath;
+        saveFolderPaths();
+        folderState[twin.id] = "ok";
+        return twin;
+      }
+    }
     if (!folder) {
       // Two different folders called e.g. "Books" get distinct names so their files never collide.
       let unique = name, n = 2;
       while (folders.some((f) => f.name === unique)) unique = `${name} (${n++})`;
-      folder = { id: L.uid(), name: unique, addedAt: new Date().toISOString(), persistent: false };
+      folder = { id: L.uid(), name: unique, addedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), persistent: false };
       folders.push(folder);
     }
-    if (rootPath) { folder.path = rootPath; folder.persistent = true; }
+    if (rootPath && !samePath(folderPath(folder), rootPath)) { folder.path = rootPath; folder.updatedAt = new Date().toISOString(); }
+    if (rootPath) folder.persistent = true;
     if (handle) {
       try { await handleSet(folder.id, handle); folder.persistent = true; } catch { /* storage unavailable */ }
     }
@@ -984,7 +1049,7 @@
     $("#progress-fill").style.width = fraction == null ? "100%" : Math.round(fraction * 100) + "%";
     $("#progress-fill").style.opacity = fraction == null ? ".35" : "1";
   }
-  function hideProgress() { $("#progress").hidden = true; }
+  function hideProgress() { $("#progress").hidden = true; $("#progress-cancel").hidden = false; }
 
   const normKey = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
@@ -1013,7 +1078,7 @@
         const twin = books.find((b) => !b.filePath && ((meta.isbn && b.isbn === meta.isbn) ||
           (meta.author && normKey(b.title) === normKey(meta.title) && normKey(b.author) === normKey(meta.author))));
         if (twin) {
-          Object.assign(twin, fileFields);
+          books[books.indexOf(twin)] = L.normalizeBook(fileFields, twin);
           if (meta.coverBlob && !twin.hideCover && !twin.customCover && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
           linked++;
           continue;
@@ -1131,7 +1196,11 @@
     el.innerHTML = `
       ${folders.length ? `<ul>${folders.map((f) => `
         <li class="folder-item" data-folder="${esc(f.id)}">
-          <span class="folder-name" title="${esc(f.path || f.name)}">📁 ${esc(f.name)}${f.path ? `<small>${esc(f.path)}</small>` : ""}</span>
+          <span class="folder-name" title="${esc(folderPath(f) || f.name)}">📁 ${esc(f.name)}${folderPath(f) ? `<small>${esc(folderPath(f))}</small>` : ""}${
+            folderState[f.id] === "missing" ? `<em class="folder-warn">Not found on this PC${f.path && !folderPaths[f.id] ? "" : ""}</em>` :
+            folderState[f.id] === "locked" ? `<em class="folder-warn">Needs your permission on this PC</em>` : ""}</span>
+          ${desktop && folderState[f.id] === "missing" ? `<button type="button" class="btn primary" data-act="locate" title="Pick where this folder is on this PC">Locate…</button>` : ""}
+          ${desktop && folderState[f.id] === "locked" ? `<button type="button" class="btn primary" data-act="grant">Allow access</button>` : ""}
           <span class="n">${counts[f.id] || 0} book${counts[f.id] === 1 ? "" : "s"}</span>
           <button type="button" class="btn" data-act="filter" title="Show only this folder's books">Show</button>
           <button type="button" class="btn" data-act="rescan" title="Look for new books in this folder">⟳ Rescan</button>
@@ -1164,6 +1233,20 @@
         savePrefs(); render();
         settingsDialog.close();
         break;
+      case "locate": {
+        const found = await desktop.locateFolder(folder.name).catch(() => null);
+        if (!found) break;
+        if (samePath(found, folder.path)) delete folderPaths[folder.id]; else folderPaths[folder.id] = found;
+        saveFolderPaths();
+        await checkFolderAccess({ prompt: false });
+        render();
+        break;
+      }
+      case "grant":
+        grantAsked.delete(folderPath(folder));
+        await desktop.grantFolders([folderPath(folder)]).catch(() => []);
+        await checkFolderAccess({ prompt: false });
+        break;
       case "retry": {
         if (currentJob) { toast("Please wait for the current import to finish."); break; }
         const ids = books.filter((b) => b.lookup === "unmatched").map((b) => b.id);
@@ -1174,8 +1257,8 @@
   }
 
   async function rescanFolder(folder) {
-    if (desktop && folder.path) {
-      enqueueImport([{ kind: "desktop", root: folder.path, name: folder.name }]);
+    if (desktop && folderPath(folder)) {
+      enqueueImport([{ kind: "desktop", root: folderPath(folder), name: folder.name }]);
       return;
     }
     const handle = await handleGet(folder.id);
@@ -1203,19 +1286,26 @@
     setTimeout(() => {
       if (folders.some((f) => f.id === folder.id)) return; // undone
       handleDel(folder.id);
-      if (desktop && folder.path) desktop.forgetFolder(folder.path);
+      if (desktop && folderPath(folder)) desktop.forgetFolder(folderPath(folder));
     }, 7000);
   }
 
   // ---------- Opening files ----------
   function desktopLocation(book) {
     const folder = desktop && folders.find((f) => f.id === book.folderId);
-    if (!folder || !folder.path || !book.filePath.startsWith(folder.name + "/")) return null;
-    return { root: folder.path, relPath: book.filePath.slice(folder.name.length + 1) };
+    if (!folder || !folderPath(folder) || !book.filePath.startsWith(folder.name + "/")) return null;
+    return { root: folderPath(folder), relPath: book.filePath.slice(folder.name.length + 1) };
   }
 
   /** Get a readable File-like object for a book's file, or null if it can't be reached now. */
   async function getBookFile(book) {
+    const copy = localCopy(book);
+    if (copy) {
+      const size = await desktop.fileSize(copy.root, copy.relPath).catch(() => null);
+      if (size != null) return new DesktopFile(copy.root, copy.relPath, size);
+      delete downloads[book.id];
+      saveDownloads();
+    }
     const loc = desktopLocation(book);
     if (loc) {
       const size = await desktop.fileSize(loc.root, loc.relPath).catch(() => null);
@@ -1237,10 +1327,18 @@
     } catch { /* moved or permission denied */ }
     return null;
   }
-  const FILE_UNREACHABLE = "Can't open this file now — it may have moved, or your browser needs the folder re-added (📁 Add folders).";
+  const FILE_UNREACHABLE = desktop
+    ? "Can't reach this book right now. Is the network drive connected? To read books away from home, right-click them and choose ⬇ Download to this PC."
+    : "Can't open this file now — it may have moved, or your browser needs the folder re-added (📁 Add folders).";
 
   /** Open the file in the system's default app (desktop) or the browser. */
   async function openBookFile(book) {
+    const copy = localCopy(book);
+    if (copy && (await desktop.fileSize(copy.root, copy.relPath).catch(() => null)) != null) {
+      const err = await desktop.openFile(copy.root, copy.relPath);
+      if (err) toast("Couldn't open the file: " + err);
+      return;
+    }
     const loc = desktopLocation(book);
     if (loc) {
       // Opens in the default app for the file type (your ebook reader / PDF viewer).
@@ -1338,6 +1436,7 @@
     const sizes = Array.from(f.readerFontSize.options).map((o) => Number(o.value));
     f.readerFontSize.value = String(sizes.reduce((a, b) => (Math.abs(b - rs.fontSize) < Math.abs(a - rs.fontSize) ? b : a)));
     renderFolders();
+    renderSyncSettings();
     if (!settingsDialog.open) settingsDialog.showModal();
     const target = section && document.getElementById("settings-" + section);
     if (target) target.scrollIntoView({ block: "start" });
@@ -1354,6 +1453,311 @@
     savePrefs();
     window.BookReader.setSettings({ theme: f.readerTheme.value, font: f.readerFont.value, fontSize: Number(f.readerFontSize.value) });
     render();
+  }
+
+  // ---------- Cloud sync (library file in a Google Drive folder) ----------
+  // The library (books, folders, deletions, reading positions, "not duplicates") is merged with
+  // the copy in the sync folder and written back. Google Drive for desktop syncs that file
+  // between PCs. Covers travel as separate JPEGs in the same folder.
+  const SYNC_POLL_MS = 20000;
+  const COVER_SEEN_KEY = "book-organizer:cover-seen";
+  const coverSeen = safeParse(storageGet(COVER_SEEN_KEY)) || {};
+  const saveCoverSeen = () => storageSet(COVER_SEEN_KEY, JSON.stringify(coverSeen));
+  const ipcMessage = (err) => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+
+  function scheduleSync(delay = 1500) {
+    if (!sync.enabled) return;
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(() => syncNow(), delay);
+  }
+  function snapshot() {
+    return { books, folders, deleted, progress: window.BookReader.exportProgress(), notDuplicates: ignoredDupes() };
+  }
+  function applyMerged(m) {
+    const folderKey = () => folders.map((f) => f.id + "=" + (f.path || "")).sort().join("|");
+    const before = folderKey();
+    books = m.books;
+    folders = m.folders;
+    deleted = m.deleted;
+    window.BookReader.importProgress(m.progress);
+    storageSet(IGNORED_DUPES_KEY, JSON.stringify(m.notDuplicates || []));
+    knownIds = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+    saveLocal();
+    render();
+    if (dupDialog.open) renderDuplicates();
+    if (folderKey() !== before) checkFolderAccess();
+  }
+
+  async function syncNow({ quiet = true } = {}) {
+    if (!sync.enabled) return;
+    if (sync.busy) { sync.again = true; return; }
+    sync.busy = true;
+    setSyncStatus("syncing");
+    try {
+      const remote = await desktop.syncRead();
+      let remoteData = null;
+      if (remote) {
+        remoteData = safeParse(remote.text);
+        if (!remoteData || !Array.isArray(remoteData.books)) throw new Error("The library file in the sync folder is damaged, so it was left untouched.");
+      }
+      const local = snapshot();
+      const merged = L.mergeLibraries(local, remoteData || {});
+      const mergedPrint = L.libraryFingerprint(merged);
+      if (mergedPrint !== L.libraryFingerprint(local)) applyMerged(merged);
+      if (!remoteData || mergedPrint !== L.libraryFingerprint(remoteData)) {
+        const out = { format: "book-organizer-library", version: 3, savedAt: new Date().toISOString(), savedBy: syncCfg.computer, ...merged };
+        const res = await desktop.syncWrite(JSON.stringify(out));
+        Object.assign(sync, { lastMtime: res.mtimeMs, savedBy: out.savedBy, savedAt: out.savedAt });
+      } else {
+        Object.assign(sync, { lastMtime: remote.mtimeMs, savedBy: remoteData.savedBy || "", savedAt: remoteData.savedAt || "" });
+      }
+      await pullCovers();
+      sync.lastSyncAt = new Date();
+      setSyncStatus("ok");
+      if (!quiet) toast("Library synced.");
+    } catch (err) {
+      setSyncStatus("error", ipcMessage(err));
+      if (!quiet) toast("Sync failed: " + ipcMessage(err));
+    } finally {
+      sync.busy = false;
+      if (sync.again) { sync.again = false; scheduleSync(300); }
+    }
+  }
+
+  async function pollSync() {
+    if (!sync.enabled || sync.busy) return;
+    try {
+      const st = await desktop.syncStat();
+      if (!st || st.missing || st.mtimeMs !== sync.lastMtime || sync.status === "error") syncNow();
+    } catch (err) {
+      setSyncStatus("error", ipcMessage(err));
+    }
+  }
+  function startPolling() {
+    clearInterval(sync.poll);
+    sync.poll = setInterval(pollSync, SYNC_POLL_MS);
+  }
+
+  /** Bring down covers changed on other PCs (and drop ones they removed). */
+  async function pullCovers() {
+    let changed = false;
+    for (const b of books) {
+      if (b.coverStamp) {
+        if (coverSeen[b.id] === b.coverStamp) continue;
+        const bytes = await desktop.syncReadCover(b.id).catch(() => null);
+        if (!bytes) continue; // not synced to this PC yet: try again next time
+        const blob = new Blob([bytes], { type: "image/jpeg" });
+        try { await coverSet(b.id, blob); } catch { continue; }
+        const old = coverUrls.get(b.id);
+        if (old) URL.revokeObjectURL(old);
+        coverUrls.set(b.id, URL.createObjectURL(blob));
+        coverSeen[b.id] = b.coverStamp;
+        changed = true;
+      } else if (coverSeen[b.id]) {
+        coverDel(b.id);
+        const old = coverUrls.get(b.id);
+        if (old) { URL.revokeObjectURL(old); coverUrls.delete(b.id); }
+        delete coverSeen[b.id];
+        changed = true;
+      }
+    }
+    if (changed) { saveCoverSeen(); render(); }
+  }
+
+  /** A cover picture changed on this PC: record it on the book and share the picture. */
+  function stampCover(id, thumb) {
+    const idx = books.findIndex((b) => b.id === id);
+    if (idx < 0) return;
+    const stamp = thumb ? new Date().toISOString() : "";
+    books[idx] = L.normalizeBook({ coverStamp: stamp }, books[idx]);
+    if (stamp) coverSeen[id] = stamp; else delete coverSeen[id];
+    saveCoverSeen();
+    if (sync.enabled) {
+      const job = thumb ? thumb.arrayBuffer().then((buf) => desktop.syncWriteCover(id, new Uint8Array(buf))) : desktop.syncDeleteCover(id);
+      job.catch(() => {});
+    }
+  }
+  /** When sync is turned on: share every cover picture this PC has (covers made earlier weren't uploaded). */
+  async function pushAllCovers() {
+    for (const b of books.slice()) {
+      if (!coverUrls.has(b.id) || b.hideCover) continue;
+      const blob = await idbRequest("readonly", (st) => st.get(b.id), "covers").catch(() => null);
+      if (!blob) continue;
+      if (!b.coverStamp) stampCover(b.id, blob); // stamps the book and uploads
+      else await desktop.syncWriteCover(b.id, new Uint8Array(await blob.arrayBuffer())).catch(() => {});
+    }
+    saveLocal();
+  }
+
+  function setSyncStatus(status, message = "") {
+    sync.status = status;
+    sync.message = message;
+    renderSyncIndicator();
+    if (settingsDialog.open) renderSyncSettings();
+  }
+  function renderSyncIndicator() {
+    const el = $("#sync-indicator");
+    if (!el) return;
+    el.hidden = !sync.enabled;
+    const map = { ok: ["☁ Synced", "ok"], syncing: ["☁ Syncing…", "busy"], error: ["☁ Offline", "error"] };
+    const [text, cls] = map[sync.status] || ["☁ Sync", ""];
+    el.textContent = text;
+    el.className = "sync-indicator " + cls;
+    el.title = sync.status === "error" ? sync.message + " — changes are kept on this PC and synced when the folder is back." :
+      sync.lastSyncAt ? `Synced at ${sync.lastSyncAt.toLocaleTimeString()}${sync.savedBy ? ` · last saved on ${sync.savedBy}` : ""}` : "Cloud sync";
+  }
+
+  function renderSyncSettings() {
+    const el = $("#sync-settings");
+    if (!el || !desktop) return;
+    const time = sync.lastSyncAt ? sync.lastSyncAt.toLocaleTimeString() : "";
+    const state = !sync.enabled ? "" :
+      sync.status === "error" ? `<p class="sync-state error"><strong>☁ Not synced right now.</strong> ${esc(sync.message)} Your changes are kept on this PC and synced automatically when the folder is available again.</p>` :
+      sync.status === "syncing" ? `<p class="sync-state busy"><strong>☁ Syncing…</strong></p>` :
+      `<p class="sync-state ok"><strong>☁ Synced${time ? " at " + esc(time) : ""}.</strong>${sync.savedBy ? ` Last saved on ${esc(sync.savedBy)}.` : ""}</p>`;
+    const nDownloads = Object.keys(downloads).length;
+    el.innerHTML = (sync.enabled ? `
+      ${state}
+      <p class="hint-small">Library file: <code>${esc(syncCfg.libraryFile)}</code></p>
+      <div class="settings-buttons">
+        <button type="button" class="btn" data-sync="now">Sync now</button>
+        <button type="button" class="btn" data-sync="open">Open sync folder</button>
+        <button type="button" class="btn" data-sync="choose">Change folder…</button>
+        <button type="button" class="btn danger" data-sync="stop">Stop syncing</button>
+      </div>` : `
+      <p class="sync-intro">Use the same library on several PCs by keeping it in a folder on <strong>Google Drive</strong>.
+        Install <strong>Google Drive for desktop</strong>, then choose a folder inside it, for example <code>G:\\My Drive\\Book Organizer</code>.
+        Choose the same folder in Book Organizer on each PC. (OneDrive and Dropbox folders work too.)</p>
+      <div class="settings-buttons"><button type="button" class="btn primary" data-sync="choose">☁ Choose sync folder…</button></div>`) + `
+      <p class="hint-small">Your book files stay where they are, e.g. on your network drive. Tip: add that folder by its network path (like <code>\\\\NAS\\Books</code>) so every PC finds it, even if they use different drive letters.</p>
+      <div class="download-settings">
+        <strong>Downloads on this PC</strong>
+        <p class="hint-small">Right-click a book → <strong>⬇ Download to this PC</strong> copies it here, so it opens even when the network drive isn't reachable:<br /><code>${esc(syncCfg.downloadDir)}</code> · ${nDownloads} book${nDownloads === 1 ? "" : "s"} downloaded</p>
+        <div class="settings-buttons">
+          <button type="button" class="btn" data-sync="dl-open">Open download folder</button>
+          <button type="button" class="btn" data-sync="dl-change">Change…</button>
+        </div>
+      </div>`;
+  }
+
+  async function onSyncSettingsClick(e) {
+    const btn = e.target.closest("[data-sync]");
+    if (!btn || !desktop) return;
+    switch (btn.dataset.sync) {
+      case "choose": await chooseSyncFolder(); break;
+      case "now": await syncNow({ quiet: false }); break;
+      case "open": desktop.syncOpenFolder(); break;
+      case "stop": await stopSync(); break;
+      case "dl-open": desktop.openDownloadDir(); break;
+      case "dl-change": {
+        const dir = await desktop.chooseDownloadDir();
+        if (dir) { syncCfg = await desktop.syncConfig(); renderSyncSettings(); }
+        break;
+      }
+    }
+  }
+
+  async function chooseSyncFolder() {
+    const pick = await desktop.syncChooseFolder().catch((err) => { toast(ipcMessage(err)); return null; });
+    if (!pick) return;
+    let msg = `Keep your library in this folder?\n\n${pick.folder}\n\n`;
+    msg += pick.existing
+      ? `This folder already has a Book Organizer library (${pick.existing.books} books${pick.existing.savedBy ? `, last saved on ${pick.existing.savedBy}` : ""}). It will be combined with the ${books.length} books on this PC. Nothing is lost.`
+      : `Your ${books.length} books will be saved there. Choose the same folder in Book Organizer on your other PCs to share the library.`;
+    if (!pick.looksLikeCloud) msg += `\n\nNote: this doesn't look like a Google Drive folder. Other PCs only see the library if the folder is synced (e.g. inside G:\\My Drive).`;
+    if (!confirm(msg)) return;
+    try {
+      await desktop.syncEnable();
+      syncCfg = await desktop.syncConfig();
+      Object.assign(sync, { enabled: true, lastMtime: 0, status: "syncing" });
+      renderSyncSettings();
+      await syncNow();
+      await pushAllCovers();
+      await syncNow();
+      startPolling();
+      if (sync.status === "ok") toast(pick.existing ? "Library combined and synced." : "Library saved to the sync folder.");
+    } catch (err) {
+      toast("Couldn't turn on sync: " + ipcMessage(err));
+    }
+    renderSyncSettings();
+  }
+
+  async function stopSync() {
+    if (!confirm("Stop syncing on this PC?\n\nYour library stays on this PC and in the sync folder; changes just won't be shared any more.")) return;
+    await desktop.syncDisable();
+    clearInterval(sync.poll);
+    clearTimeout(sync.timer);
+    Object.assign(sync, { enabled: false, status: "off", message: "" });
+    syncCfg = await desktop.syncConfig();
+    renderSyncIndicator();
+    renderSyncSettings();
+    toast("Cloud sync is off on this PC.");
+  }
+
+  // ---------- Folders from a synced library on this PC ----------
+  const folderState = {}; // folder id -> "ok" | "missing" | "locked"
+  const grantAsked = new Set();
+  const missingWarned = new Set();
+  async function checkFolderAccess({ prompt = true } = {}) {
+    if (!desktop || !folders.length) return;
+    const list = folders.filter((f) => folderPath(f));
+    const status = await desktop.folderStatus(list.map(folderPath)).catch(() => []);
+    const locked = [];
+    list.forEach((f, i) => {
+      const s = status[i] || {};
+      folderState[f.id] = !s.exists ? "missing" : s.granted ? "ok" : "locked";
+      if (folderState[f.id] === "locked" && !grantAsked.has(folderPath(f))) locked.push(folderPath(f));
+    });
+    if (prompt && locked.length) {
+      locked.forEach((p) => grantAsked.add(p));
+      const granted = await desktop.grantFolders(locked).catch(() => []);
+      for (const f of list) if (granted.includes(folderPath(f))) folderState[f.id] = "ok";
+    }
+    const missing = list.filter((f) => folderState[f.id] === "missing" && !missingWarned.has(f.id));
+    if (prompt && missing.length) {
+      missing.forEach((f) => missingWarned.add(f.id));
+      toast(`${missing.length === 1 ? `The folder “${missing[0].name}” isn't` : `${missing.length} folders aren't`} reachable from this PC. Settings → Folders lets you locate ${missing.length === 1 ? "it" : "them"}.`, { label: "Open", run: () => openSettings("folders") });
+    }
+    if (settingsDialog.open) renderFolders();
+  }
+
+  // ---------- Download a book to this PC ----------
+  const activeDownloads = new Map(); // book id -> title
+  async function downloadBook(book) {
+    const loc = desktopLocation(book);
+    if (!loc) { toast("This book has no file to download."); return; }
+    const existing = localCopy(book);
+    if (existing && (await desktop.fileSize(existing.root, existing.relPath).catch(() => null)) != null) {
+      toast(`“${book.title}” is already on this PC.`, { label: "Show", run: () => desktop.showInFolder(existing.root, existing.relPath) });
+      return;
+    }
+    if (activeDownloads.has(book.id)) return;
+    const size = await desktop.fileSize(loc.root, loc.relPath).catch(() => null);
+    if (size == null) { toast(`Can't reach “${book.title}” right now. Is the network drive connected?`); return; }
+    activeDownloads.set(book.id, book.title);
+    showProgress(`Downloading “${book.title}”…`, 0);
+    $("#progress-cancel").hidden = true;
+    try {
+      const res = await desktop.downloadBook(loc.root, loc.relPath, book.id);
+      downloads[book.id] = { root: res.root, relPath: res.relPath };
+      saveDownloads();
+      toast(`“${book.title}” is now on this PC.`, { label: "Show", run: () => desktop.showInFolder(res.root, res.relPath) });
+    } catch (err) {
+      toast(ipcMessage(err));
+    } finally {
+      activeDownloads.delete(book.id);
+      if (!activeDownloads.size && !currentJob) hideProgress();
+      render();
+    }
+  }
+  async function removeDownload(book) {
+    const copy = localCopy(book);
+    if (!copy) return;
+    const err = copy.root === syncCfg.downloadDir ? await desktop.removeDownload(copy.relPath) : "";
+    delete downloads[book.id];
+    saveDownloads();
+    render();
+    toast(err ? `Removed from the list (the file couldn't be moved: ${err}).` : `The downloaded copy of “${book.title}” was moved to the Recycle Bin. The book is still on your network drive.`);
   }
 
   // ---------- Duplicates ----------
@@ -1414,7 +1818,7 @@
     const trash = desktop && $("#dup-trash").checked;
     const withFiles = trash ? removing.filter((b) => desktopLocation(b)) : [];
     if (withFiles.length && !confirm(`Move ${withFiles.length} file${withFiles.length === 1 ? "" : "s"} to the Recycle Bin?\n\n` +
-      withFiles.map((b) => "• " + b.filePath).join("\n") + "\n\nYou can restore them from the Recycle Bin if needed.")) return;
+      withFiles.map((b) => "• " + b.filePath).join("\n") + "\n\nYou can restore them from the Recycle Bin if needed. Note: network drives often have no Recycle Bin, so files there may be deleted permanently.")) return;
     const backup = books.slice();
     if (keeperId) {
       const idx = books.findIndex((b) => b.id === keeperId);
@@ -1475,6 +1879,7 @@
       "delete-all": clearAll,
       duplicates: openDuplicates,
       folders: () => openSettings("folders"),
+      "sync-now": () => (sync.enabled ? syncNow({ quiet: false }) : openSettings("sync")),
       find: () => { const el = $("#search"); el.focus(); el.select(); },
       settings: () => openSettings(value),
       view: () => setPref("view", value === "list" ? "list" : "grid"),
@@ -1696,6 +2101,13 @@
       const loc = b && desktopLocation(b);
       if (loc) { const err = await desktop.showInFolder(loc.root, loc.relPath); if (err) toast(err); }
     });
+    $("#btn-download").addEventListener("click", () => {
+      const b = books.find((x) => x.id === editingId);
+      if (!b) return;
+      if (localCopy(b)) { const c = localCopy(b); desktop.showInFolder(c.root, c.relPath); return; }
+      dialog.close();
+      downloadBook(b);
+    });
     $("#btn-read").addEventListener("click", () => {
       const b = books.find((x) => x.id === editingId);
       if (b) readBook(b);
@@ -1742,6 +2154,29 @@
   dupDialog.addEventListener("click", onDuplicatesClick);
   $$("[data-close]", dupDialog).forEach((b) => b.addEventListener("click", () => dupDialog.close()));
   if (desktop && desktop.onMenu) desktop.onMenu(handleMenu);
+  if (desktop) {
+    $("#sync-settings").addEventListener("click", onSyncSettingsClick);
+    $("#sync-indicator").addEventListener("click", () => openSettings("sync"));
+    desktop.onDownloadProgress(({ bookId, done, total }) => {
+      if (!activeDownloads.has(bookId)) return;
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      showProgress(`Downloading “${activeDownloads.get(bookId)}”… ${pct}%`, total ? done / total : null);
+      $("#progress-cancel").hidden = true;
+    });
+    window.BookReader.onProgressChange(() => scheduleSync(5000));
+    window.addEventListener("focus", () => pollSync());
+    desktop.syncConfig().then((cfg) => {
+      syncCfg = cfg;
+      if (cfg.folder) {
+        sync.enabled = true;
+        renderSyncIndicator();
+        syncNow().then(() => checkFolderAccess());
+        startPolling();
+      } else {
+        checkFolderAccess();
+      }
+    }).catch(() => {});
+  }
 
   applyTheme();
   bindContextMenu();

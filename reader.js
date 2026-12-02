@@ -31,10 +31,12 @@
     const all = readJson(POS_KEY, {});
     return all[bookId] || null;
   }
+  let progressListener = null;
   function saveProgress(bookId, pos) {
     const all = readJson(POS_KEY, {});
     all[bookId] = { ...pos, at: new Date().toISOString() };
     writeJson(POS_KEY, all);
+    if (progressListener) progressListener(bookId);
   }
   function forgetProgress(bookId) {
     const all = readJson(POS_KEY, {});
@@ -777,5 +779,9 @@
     isOpen: () => !!current,
     canRead: (format) => S.READABLE_FORMATS.includes(String(format || "").toLowerCase()),
     pdfInfo, getSettings, setSettings, getProgress, forgetProgress,
+    // Cloud sync: reading positions travel with the library.
+    exportProgress: () => readJson(POS_KEY, {}),
+    importProgress: (map) => writeJson(POS_KEY, map && typeof map === "object" ? map : {}),
+    onProgressChange: (fn) => { progressListener = fn; },
   };
 })();

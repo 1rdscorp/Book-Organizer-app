@@ -509,3 +509,24 @@ dialog.wide { width: min(860px, calc(100vw - 24px)); }
 .cover-edit-actions { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .cover-edit-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
 .cover-edit-actions .hint { margin: 0; }
+
+/* ---------- Cloud sync & downloads ---------- */
+.sync-indicator {
+  border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px;
+  padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.sync-indicator.ok { color: #3f8a4f; border-color: color-mix(in srgb, #3f8a4f 40%, var(--border)); }
+.sync-indicator.busy { color: var(--accent); }
+.sync-indicator.error { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.sync-state { margin: 0; font-size: 13px; }
+.sync-state.ok strong { color: #3f8a4f; }
+.sync-state.error strong { color: var(--danger); }
+.sync-intro { margin: 0; font-size: 13px; line-height: 1.5; }
+.settings-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.download-settings { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+#settings-sync code { font-size: 11px; overflow-wrap: anywhere; }
+.folder-warn { font-style: normal; font-size: 11px; color: var(--danger); font-weight: 600; }
+.cover .dl-badge {
+  position: absolute; top: 6px; left: 12px; z-index: 1; font-size: 10px; font-weight: 700;
+  background: #3f8a4f; color: #fff; padding: 1px 6px; border-radius: 4px;
+}

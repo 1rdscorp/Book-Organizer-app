@@ -12,6 +12,7 @@
 <body>
   <header class="topbar">
     <h1 class="brand"><span aria-hidden="true">📚</span> Book Organizer</h1>
+    <button type="button" id="sync-indicator" class="sync-indicator" hidden title="Cloud sync">☁ Sync</button>
     <div class="search">
       <input id="search" type="search" placeholder="Search title, author, ISBN, tags, notes…" aria-label="Search books" autocomplete="off" />
     </div>
@@ -141,6 +142,7 @@
           <code id="file-path"></code>
           <button type="button" id="btn-read" class="btn primary" hidden>📖 Read</button>
           <button type="button" id="btn-show-file" class="btn" hidden>Show in folder</button>
+          <button type="button" id="btn-download" class="btn" hidden>⬇ Download to this PC</button>
           <button type="button" id="btn-open-file" class="btn">Open file</button>
         </div>
 
@@ -224,6 +226,10 @@
         <button type="button" class="btn icon" data-close aria-label="Close">✕</button>
       </header>
       <div class="dialog-body settings-body">
+        <fieldset id="settings-sync" class="desktop-only">
+          <legend>Cloud sync &amp; downloads</legend>
+          <div id="sync-settings"></div>
+        </fieldset>
         <fieldset id="settings-folders">
           <legend>Folders</legend>
           <div id="folders" class="folders"></div>

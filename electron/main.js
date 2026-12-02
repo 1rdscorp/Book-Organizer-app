@@ -5,6 +5,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme } = requir
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const Scanner = require("../scanner.js");
+const registerSync = require("./sync.js");
 
 const ROOT = path.join(__dirname, "..");
 const IS_WIN = process.platform === "win32";
@@ -67,7 +68,9 @@ async function scanFolder(root) {
 }
 
 // ---------- IPC ----------
+let syncModule = null;
 function registerIpc() {
+  syncModule = registerSync(ipcMain, { allowRoots, resolveInside, isAllowed: (p) => allowedRoots.has(keyOf(p)) });
   ipcMain.handle("pick-folders", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     const res = await dialog.showOpenDialog(win, {
@@ -205,6 +208,7 @@ function buildMenu() {
       submenu: [
         { label: "Add Folders…", accelerator: "CmdOrCtrl+O", click: () => send("add-folders") },
         { label: "Manage Folders…", click: () => send("folders") },
+        { label: "Sync Now", accelerator: "CmdOrCtrl+Shift+S", click: () => send("sync-now") },
         { label: "Add Book…", accelerator: "CmdOrCtrl+N", click: () => send("add-book") },
         { type: "separator" },
         { label: "Import Library (JSON / CSV)…", accelerator: "CmdOrCtrl+I", click: () => send("import") },
@@ -257,6 +261,7 @@ function buildMenu() {
       submenu: [
         { label: "Preferences…", accelerator: "CmdOrCtrl+,", click: () => send("settings") },
         { label: "Folders…", click: () => send("folders") },
+        { label: "Cloud Sync && Downloads…", click: () => send("settings", "sync") },
         { type: "separator" },
         { label: "Use Title && Cover from the Book File", type: "checkbox", checked: menuState.preferFileData, click: (item) => send("prefer-file", item.checked) },
         { label: "Look Up Missing Details Online", type: "checkbox", checked: menuState.autoLookup, click: (item) => send("auto-lookup", item.checked) },
@@ -305,6 +310,7 @@ app.whenReady().then(async () => {
   if (IS_WIN) app.setAppUserModelId("com.bookorganizer.app");
   await loadRoots();
   registerIpc();
+  await syncModule.load();
   buildMenu();
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

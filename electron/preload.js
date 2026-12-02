@@ -14,6 +14,29 @@ contextBridge.exposeInMainWorld("desktop", {
   fileSize: (root, relPath) => ipcRenderer.invoke("file-size", root, relPath),
   openDataFolder: () => ipcRenderer.invoke("open-data-folder"),
   trashFile: (root, relPath) => ipcRenderer.invoke("trash-file", root, relPath),
+  // Cloud sync (library file in a Google Drive folder) and downloads
+  syncConfig: () => ipcRenderer.invoke("sync-config"),
+  syncChooseFolder: () => ipcRenderer.invoke("sync-choose-folder"),
+  syncEnable: () => ipcRenderer.invoke("sync-enable"),
+  syncDisable: () => ipcRenderer.invoke("sync-disable"),
+  syncStat: () => ipcRenderer.invoke("sync-stat"),
+  syncRead: () => ipcRenderer.invoke("sync-read"),
+  syncWrite: (text) => ipcRenderer.invoke("sync-write", text),
+  syncWriteCover: (id, bytes) => ipcRenderer.invoke("sync-write-cover", id, bytes),
+  syncReadCover: (id) => ipcRenderer.invoke("sync-read-cover", id),
+  syncDeleteCover: (id) => ipcRenderer.invoke("sync-delete-cover", id),
+  syncOpenFolder: () => ipcRenderer.invoke("sync-open-folder"),
+  downloadBook: (root, relPath, bookId) => ipcRenderer.invoke("download-book", root, relPath, bookId),
+  removeDownload: (relPath) => ipcRenderer.invoke("remove-download", relPath),
+  chooseDownloadDir: () => ipcRenderer.invoke("choose-download-dir"),
+  openDownloadDir: () => ipcRenderer.invoke("open-download-dir"),
+  onDownloadProgress: (callback) => {
+    ipcRenderer.removeAllListeners("download-progress");
+    ipcRenderer.on("download-progress", (_e, msg) => callback(msg));
+  },
+  folderStatus: (paths) => ipcRenderer.invoke("folder-status", paths),
+  grantFolders: (paths) => ipcRenderer.invoke("grant-folders", paths),
+  locateFolder: (name) => ipcRenderer.invoke("locate-folder", name),
   setMenuState: (state) => ipcRenderer.send("menu-state", state),
   onMenu: (callback) => {
     ipcRenderer.removeAllListeners("menu");

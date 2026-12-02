@@ -24,6 +24,25 @@ The desktop app works the same as the web version, with some extras:
 Your library is stored in `%APPDATA%\Book Organizer` (*Help → Data folder*). It is kept when you uninstall or
 upgrade, so reinstalling brings everything back. Use **⋯ → Export JSON** for backups.
 
+## Cloud Sync: one library on several PCs (desktop app)
+
+Keep the library file on **Google Drive** and your book files on a **network drive**. Any PC can then browse, read, and with one click download books.
+
+**Set up (once per PC):**
+1. Install **Google Drive for desktop** (free from Google). It shows your Drive in File Explorer, usually as `G:\My Drive`. OneDrive and Dropbox folders work too.
+2. On the first PC, add your network book folder: **File → Add Folders…**. Choosing it by its network path (e.g. `\\NAS\Books`) works best, because every PC then finds it the same way.
+3. Open **Settings → Cloud Sync & Downloads…** and click **☁ Choose sync folder…**. Pick a folder on Google Drive, e.g. `G:\My Drive\Book Organizer`.
+4. On each other PC, do step 3 with **the same folder**. The libraries are combined, never overwritten. If a PC hasn't been allowed to read the network folder yet, it asks once. If that PC reaches the drive by a different path or drive letter, **Settings → Folders → Locate…** tells it where the folder is. That choice is remembered only on that PC.
+
+**What syncs:** books and everything you record about them (status, ratings, tags, notes, edits), folders, deletions, cover pictures (stored next to the library as `Book Organizer Covers`), reading positions ("Continue reading" picks up where you stopped on the other PC), and "not duplicates" choices. Appearance and other settings stay per PC.
+
+**How it works:**
+- Every change is merged book by book: the most recent edit of each book wins, and edits made on two PCs at the same time are both kept.
+- The app checks the shared file every 20 seconds and whenever its window comes back into focus. **File → Sync Now** (`Ctrl+Shift+S`) syncs immediately.
+- The **☁ Synced** button next to the search box shows the state. If Google Drive isn't available, it says **☁ Offline**: you keep working, and everything syncs when it's back.
+
+**⬇ Download to this PC:** right-click a book (or use the button in *Edit details*) to copy its file from the network drive to this PC. Downloaded books show a green **⬇ On this PC** badge and open from the local copy, so they work away from home too. **Remove from this PC** moves the local copy to the Recycle Bin; the original on the network drive is untouched. The download folder is shown in Settings, defaults to `Downloads\Book Organizer`, and can be changed there.
+
 ## Features
 
 ### Ebook folders from your computer
@@ -141,7 +160,7 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `vendor/pdfjs/` | PDF.js, bundled into plain scripts by `npm run vendor:pdfjs` so it works from `file://` |
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
 | `test/` | Unit tests for `lib.js` and `scanner.js` |
-| `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files |
+| `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files; `sync.js` handles Cloud Sync and downloads |
 | `build/` | App icon and the NSIS installer script |
 | `scripts/make-installer.js` | Builds the Setup .exe from the packaged app |
 

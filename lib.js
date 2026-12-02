@@ -9,7 +9,7 @@
   const FIELDS = [
     "title", "author", "isbn", "genre", "year", "pages", "publisher",
     "status", "rating", "shelf", "tags", "notes", "cover", "addedAt", "updatedAt", "id",
-    "format", "filePath", "folderId", "fileSize", "lookup", "metaSource", "hideCover", "customCover",
+    "format", "filePath", "folderId", "fileSize", "lookup", "metaSource", "hideCover", "customCover", "coverStamp",
   ];
   const LOOKUP_STATES = ["", "pending", "matched", "unmatched"];
 
@@ -87,6 +87,8 @@
       hideCover: b.hideCover === true || b.hideCover === "true",
       // The cover is a picture the user uploaded (stored locally); it wins over file and online covers.
       customCover: b.customCover === true || b.customCover === "true",
+      // When this book's locally stored cover picture last changed (lets other synced PCs fetch it).
+      coverStamp: String(b.coverStamp || ""),
       addedAt: b.addedAt || now,
       updatedAt: existing ? now : b.updatedAt || now,
     };
@@ -305,6 +307,60 @@
     return normalizeBook(patch, keeper);
   }
 
+  // ---------- Cloud sync: merging two copies of the library ----------
+  const newer = (a, b) => String(a || "") > String(b || "");
+  const TOMBSTONE_DAYS = 365;
+
+  /**
+   * Merge the library on this PC with the shared copy (e.g. on Google Drive).
+   * Each book/folder keeps whichever copy was changed last; deletions are recorded as
+   * tombstones ({ id: deletedAt }, folders prefixed "folder:") and win over older copies.
+   * Reading progress keeps the newest position per book.
+   */
+  function mergeLibraries(local, remote) {
+    const a = local || {}, b = remote || {};
+    const deleted = Object.assign({}, a.deleted || {});
+    for (const [k, t] of Object.entries(b.deleted || {})) if (!deleted[k] || newer(t, deleted[k])) deleted[k] = t;
+    const cutoff = new Date(Date.now() - TOMBSTONE_DAYS * 864e5).toISOString();
+    for (const k of Object.keys(deleted)) if (deleted[k] < cutoff) delete deleted[k];
+
+    // Newest wins; on an exact tie the same copy wins on every PC, so all PCs settle on one version.
+    const wins = (x, y, stamp) => newer(stamp(x), stamp(y)) || (stamp(x) === stamp(y) && JSON.stringify(x) > JSON.stringify(y));
+    const pick = (listA, listB, prefix, stamp) => {
+      const map = new Map();
+      for (const it of [...(listA || []), ...(listB || [])]) {
+        if (!it || !it.id) continue;
+        const cur = map.get(it.id);
+        if (!cur || wins(it, cur, stamp)) map.set(it.id, it);
+      }
+      return Array.from(map.values()).filter((it) => {
+        const d = deleted[prefix + it.id];
+        return !d || newer(stamp(it), d);
+      });
+    };
+    const books = pick(a.books, b.books, "", (x) => x.updatedAt).map((x) => normalizeBook(x));
+    const folders = pick(a.folders, b.folders, "folder:", (x) => x.updatedAt || x.addedAt);
+    const progress = Object.assign({}, a.progress || {});
+    for (const [id, p] of Object.entries(b.progress || {})) if (p && (!progress[id] || wins(p, progress[id], (x) => x.at))) progress[id] = p;
+    for (const id of Object.keys(progress)) if (deleted[id] && !books.some((x) => x.id === id)) delete progress[id];
+    const notDuplicates = Array.from(new Set([...(a.notDuplicates || []), ...(b.notDuplicates || [])]));
+    return { books, folders, deleted, progress, notDuplicates };
+  }
+
+  /** A stable string of the shared parts of a library, to tell whether anything actually changed. */
+  function libraryFingerprint(lib) {
+    const l = lib || {};
+    const byId = (x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+    const sortKeys = (o) => Object.keys(o || {}).sort().map((k) => [k, o[k]]);
+    return JSON.stringify([
+      (l.books || []).slice().sort(byId),
+      (l.folders || []).map((f) => ({ id: f.id, name: f.name, path: f.path || "", addedAt: f.addedAt, updatedAt: f.updatedAt || "" })).sort(byId),
+      sortKeys(l.deleted),
+      sortKeys(l.progress),
+      (l.notDuplicates || []).slice().sort(),
+    ]);
+  }
+
   // ---------- CSV ----------
   const CSV_COLUMNS = ["title", "author", "isbn", "genre", "year", "pages", "publisher", "status", "rating", "shelf", "tags", "notes", "cover", "format", "filePath", "addedAt"];
 
@@ -404,7 +460,7 @@
   const api = {
     STATUSES, STATUS_LABELS, uid, normalizeIsbn, isValidIsbn, parseTags, normalizeBook,
     filterBooks, sortBooks, groupBooks, uniqueValues, stats, toCSV, parseCSV, mergeBooks, authorSortKey,
-    findDuplicates, mergeDuplicateInto, duplicateTitleKey, toIsbn13,
+    findDuplicates, mergeDuplicateInto, duplicateTitleKey, toIsbn13, mergeLibraries, libraryFingerprint,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BookLib = api;
