@@ -220,6 +220,7 @@
   }
 
   function renderFilterOptions() {
+    $("#btn-rescan-all").hidden = !folders.length;
     const genres = L.uniqueValues(books, "genre");
     const shelves = L.uniqueValues(books, "shelf");
     const tags = L.uniqueValues(books, "tags");
@@ -1036,8 +1037,8 @@
   // ---------- Import pipeline ----------
   let importChain = Promise.resolve();
   let currentJob = null;
-  function enqueueImport(sources) {
-    importChain = importChain.then(() => importSources(sources)).catch((err) => {
+  function enqueueImport(sources, opts) {
+    importChain = importChain.then(() => importSources(sources, opts)).catch((err) => {
       console.error(err);
       toast("Import stopped: " + err.message);
       hideProgress();
@@ -1055,15 +1056,17 @@
 
   const normKey = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-  async function importSources(sources) {
+  async function importSources(sources, { skipped = [] } = {}) {
     const job = (currentJob = { cancelled: false });
     const newIds = [];
     let added = 0, linked = 0, already = 0;
+    const unreachable = skipped.slice(); // folders the caller already knew it couldn't reach
     const knownPaths = new Set(books.filter((b) => b.filePath).map((b) => b.filePath));
     for (const src of sources) {
       if (job.cancelled) break;
       const folder = await folderFor(src.name, src.kind === "handle" ? src.handle : null, src.kind === "desktop" ? src.root : null);
       showProgress(`Scanning “${folder.name}”…`, null);
+      try {
       for await (const item of walkSource(src)) {
         if (job.cancelled) break;
         const filePath = folder.name + "/" + item.relPath;
@@ -1105,6 +1108,10 @@
         if (added % 20 === 0) { scheduleSave(); scheduleRender(); }
         showProgress(`Scanning “${folder.name}”… ${added} new book${added === 1 ? "" : "s"}`, null);
       }
+      } catch {
+        unreachable.push(folder.name); // e.g. a network drive that's offline: carry on with the other folders
+        continue;
+      }
       folder.lastScanAt = new Date().toISOString();
     }
     // Organize automatically the first time books come in from folders.
@@ -1114,6 +1121,7 @@
     const parts = [`${added} new book${added === 1 ? "" : "s"} added`];
     if (linked) parts.push(`${linked} linked to books already in your library`);
     if (already) parts.push(`${already} already imported`);
+    if (unreachable.length) parts.push(`couldn't reach ${unreachable.map((n) => `“${n}”`).join(", ")}`);
     toast(parts.join(", ") + ".");
     currentJob = null;
     if (newIds.length && prefs.autoLookup && !job.cancelled) await runLookups(newIds);
@@ -1256,6 +1264,26 @@
         break;
       }
     }
+  }
+
+  /** Look for new books in every folder (the main-screen button and File → Rescan All Folders). */
+  async function rescanAllFolders() {
+    if (!folders.length) { toast("No folders yet. Add one with 📁 Add folders."); return; }
+    if (currentJob) { toast("Please wait for the current scan to finish."); return; }
+    const sources = [], skipped = [];
+    if (desktop) await checkFolderAccess();
+    for (const f of folders) {
+      if (desktop && folderPath(f)) {
+        if (folderState[f.id] === "missing" || folderState[f.id] === "locked") skipped.push(f.name);
+        else sources.push({ kind: "desktop", root: folderPath(f), name: f.name });
+        continue;
+      }
+      const handle = await handleGet(f.id);
+      if (handle && (await ensurePermission(handle))) sources.push({ kind: "handle", handle, name: f.name });
+      else skipped.push(f.name);
+    }
+    if (sources.length) enqueueImport(sources, { skipped }); // the summary at the end names any skipped folders
+    else toast(`Couldn't reach ${skipped.map((n) => `“${n}”`).join(", ")} right now.${desktop ? "" : " Re-add it with 📁 Add folders."}`, desktop ? { label: "Folders", run: () => openSettings("folders") } : null);
   }
 
   async function rescanFolder(folder) {
@@ -2064,7 +2092,7 @@
   }
 
   function onAiDialogClick(e) {
-    if (e.target === aiDialog || e.target.closest("[data-close-ai]")) { aiDialog.close(); return; }
+    if (e.target.closest("[data-close-ai]")) { aiDialog.close(); return; }
     const btn = e.target.closest("[data-ai-run]");
     if (!btn) return;
     switch (btn.dataset.aiRun) {
@@ -2159,7 +2187,6 @@
   }
 
   function onDuplicatesClick(e) {
-    if (e.target === dupDialog) { dupDialog.close(); return; }
     const btn = e.target.closest("[data-dup]");
     if (!btn) return;
     const group = dupGroups[Number(btn.closest("[data-group]").dataset.group)];
@@ -2197,6 +2224,7 @@
       "delete-all": clearAll,
       duplicates: openDuplicates,
       folders: () => openSettings("folders"),
+      "rescan-all": rescanAllFolders,
       "sync-now": () => (sync.enabled ? syncNow({ quiet: false }) : openSettings("sync")),
       "ai-sort": () => openAiDialog(),
       find: () => { const el = $("#search"); el.focus(); el.select(); },
@@ -2328,6 +2356,7 @@
     });
     $("#btn-add").addEventListener("click", () => openDialog(null));
     $("#btn-folders").addEventListener("click", pickFolder);
+    $("#btn-rescan-all").addEventListener("click", rescanAllFolders);
     $("#folder-input").addEventListener("change", (e) => {
       const sources = sourcesFromFileList(e.target.files);
       e.target.value = "";
@@ -2405,7 +2434,6 @@
     buildStars();
     form.addEventListener("submit", onSubmit);
     $$("[data-close]", dialog).forEach((b) => b.addEventListener("click", () => dialog.close()));
-    dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
     $("#rating-stars").addEventListener("click", (e) => {
       const b = e.target.closest("[data-star]");
       if (b) setRating(Number(b.dataset.star));
@@ -2465,7 +2493,6 @@
   settingsForm.addEventListener("submit", (e) => { e.preventDefault(); settingsDialog.close(); });
   $$("[data-close]", settingsDialog).forEach((b) => b.addEventListener("click", () => settingsDialog.close()));
   settingsDialog.addEventListener("click", (e) => {
-    if (e.target === settingsDialog) { settingsDialog.close(); return; }
     const action = e.target.closest("[data-settings-action]");
     if (!action) return;
     if (action.dataset.settingsAction === "refresh-files") { settingsDialog.close(); enqueueRefresh(); }
