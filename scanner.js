@@ -251,9 +251,11 @@
   }
 
   const JUNK_VALUE = /^(unknown|untitled|none|n\/a|anonymous|author|title|book|document\d*|microsoft word.*|.*\.(docx?|rtf|txt|indd|qxd|pdf|epub|tex|dvi)|calibre.*|adobe.*|\(?null\)?)$/i;
+  // Placeholder titles/authors that PDF tools write in other languages ("Unknown title", "Untitled"…).
+  const JUNK_PLACEHOLDER = /^(неизвестн\S*|без названия|безымянн\S*|sans titre|titre inconnu|inconnu|sin t[ií]tulo|desconocido|unbenannt|unbekannt|senza titolo|sconosciuto|sem t[ií]tulo|desconhecido|bez tytułu|nieznany|naamloos|onbekend|無題|未命名|无标题|제목 없음)(\s+\S+)?$/iu;
   function cleanValue(s) {
     s = String(s || "").replace(/\s+/g, " ").trim();
-    if (s.length < 2 || s.length > 250 || JUNK_VALUE.test(s) || !/\p{L}/u.test(s)) return "";
+    if (s.length < 2 || s.length > 250 || JUNK_VALUE.test(s) || JUNK_PLACEHOLDER.test(s) || !/\p{L}/u.test(s)) return "";
     // Reject strings that are mostly control/garbage characters (e.g. encrypted PDF metadata).
     const bad = (s.match(/[\u0000-\u001f\u007f-\u009f�]/g) || []).length;
     return bad > s.length * 0.05 ? "" : s;

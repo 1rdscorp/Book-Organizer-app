@@ -25,4 +25,31 @@ esbuild.buildSync({
   outfile: path.join(out, "pdf.worker.js"),
 });
 fs.copyFileSync(require.resolve("pdfjs-dist/LICENSE"), path.join(out, "LICENSE"));
-console.log(`PDF.js ${version} bundled into vendor/pdfjs/`);
+
+// Data PDF.js loads on demand: image decoders (JBIG2 and JPEG 2000 are common in scanned books,
+// qcms handles colour profiles), character maps for CJK text, and the standard 14 fonts for PDFs
+// that don't embed them. file:// pages can't fetch() files, so each one is wrapped in a tiny
+// script that stores it as base64; reader.js loads only the ones a PDF actually needs.
+const pkg = path.dirname(require.resolve("pdfjs-dist/package.json"));
+const dataOut = path.join(out, "data");
+fs.rmSync(dataOut, { recursive: true, force: true });
+const sets = {
+  wasm: (f) => ["jbig2.wasm", "openjpeg.wasm", "qcms_bg.wasm"].includes(f),
+  cmaps: (f) => f.endsWith(".bcmap"),
+  standard_fonts: (f) => /\.(pfb|ttf)$/.test(f),
+};
+let files = 0, bytes = 0;
+for (const [dir, wanted] of Object.entries(sets)) {
+  fs.mkdirSync(path.join(dataOut, dir), { recursive: true });
+  for (const f of fs.readdirSync(path.join(pkg, dir))) {
+    const src = path.join(pkg, dir, f);
+    if (f.startsWith("LICENSE")) { fs.copyFileSync(src, path.join(dataOut, dir, f)); continue; }
+    if (!wanted(f)) continue;
+    const key = `${dir}/${f}`;
+    const js = `(globalThis.__pdfjsData||(globalThis.__pdfjsData={}))[${JSON.stringify(key)}]=${JSON.stringify(fs.readFileSync(src).toString("base64"))};\n`;
+    fs.writeFileSync(path.join(dataOut, dir, f + ".js"), js);
+    files++;
+    bytes += js.length;
+  }
+}
+console.log(`PDF.js ${version} bundled into vendor/pdfjs/ (+ ${files} data files, ${(bytes / 1048576).toFixed(1)} MB)`);

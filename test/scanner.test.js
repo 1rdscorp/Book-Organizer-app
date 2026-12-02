@@ -282,3 +282,12 @@ test("finds EPUB covers declared in EPUB 2 and EPUB 3 styles, and reads the spin
   assert.equal(m3.cover.type, "image/png");
   assert.equal((await S.readEpubPackage(epub3)).navPath, "OEBPS/nav.xhtml");
 });
+
+test("placeholder titles written by PDF tools are ignored in any language", () => {
+  for (const junk of ["Неизвестное название", "Без названия", "Untitled", "Sans titre", "Sin título", "Unbenannt", "无标题"]) {
+    assert.equal(S.cleanValue(junk), "", junk);
+  }
+  for (const real of ["The Unknown Soldier", "Introduction to Number Theory", "Неизвестный солдат и другие рассказы"]) {
+    assert.equal(S.cleanValue(real), real);
+  }
+});
