@@ -26,14 +26,8 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Install NSIS if missing
-        shell: pwsh
-        run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and
-              -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
-            choco install nsis -y --no-progress
-          }
-
+      # No separate NSIS install: scripts/make-installer.js uses the NSIS that electron-builder
+      # downloads while building the portable exe (Chocolatey outages used to break this job).
       - name: Build installer and portable exe
         run: npm run dist:win
 
