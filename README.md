@@ -43,6 +43,34 @@ Keep the library file on **Google Drive** and your book files on a **network dri
 
 **⬇ Download to this PC:** right-click a book (or use the button in *Edit details*) to copy its file from the network drive to this PC. Downloaded books show a green **⬇ On this PC** badge and open from the local copy, so they work away from home too. **Remove from this PC** moves the local copy to the Recycle Bin; the original on the network drive is untouched. The download folder is shown in Settings, defaults to `Downloads\Book Organizer`, and can be changed there.
 
+## AI assistant: sort books with AI (desktop app)
+
+Let an AI model suggest a **genre** for each book, **tags** (such as the series and its number, a sub-genre or the audience), and **corrected titles and authors** for books whose names came from messy file names. You review every suggestion before anything changes.
+
+**Connect a provider (once, after installing):** open **Settings → AI assistant** (also under the *Settings* menu).
+
+| Provider | What you need |
+|---|---|
+| **Anthropic (Claude)** (default) | An API key from console.anthropic.com. Defaults to Claude Opus 5.5. |
+| **OpenAI** | An API key from platform.openai.com |
+| **Google Gemini** | An API key from aistudio.google.com |
+| **Ollama** | Free, runs on your own PC: install Ollama and download a model in it. Nothing leaves your PC. |
+
+1. Choose the provider. Paste your API key and click **Save key** (**Get an API key** opens the provider's page).
+2. The app loads the provider's models and picks one. Choose another in **Model** if you like.
+3. **Test connection** checks the key and model without using any credit.
+
+API keys are stored encrypted by Windows and are only used by the app's background process; the app's page never sees them. **Remove key** deletes a key from this PC.
+
+**Sort with AI:** click **✨ AI sort** in the toolbar, use **Edit → Sort with AI…** (`Ctrl+Shift+A`), or right-click a book → **✨ Sort with AI…**.
+1. Choose **which books**: those without a genre, those shown by the current search and filters, all books, or the one you right-clicked.
+2. Choose **what to suggest**: genre (from the standard list, or allow new genres), tags, and title/author corrections.
+3. Review the suggestions. Low-confidence ones start unticked. Then click **Apply**. **Undo** reverts everything at once.
+
+Books are sent in batches of 25. Only the title, author, year, file name, genre and tags are sent, never folder paths or the books themselves. Usage is billed by the provider to your account (Ollama is free).
+
+How it works: Claude is called through Anthropic's official SDK. It uses structured outputs, so the answer always has the expected shape, low effort (sorting is a simple classification task), and Anthropic's server-side refusal fallback on models that support it. Every answer from any provider is checked before it's shown. Only books that were sent, genres from the allowed list, and short tags and titles are accepted.
+
 ## Features
 
 ### Ebook folders from your computer
@@ -161,6 +189,8 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
 | `test/` | Unit tests for `lib.js` and `scanner.js` |
 | `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files; `sync.js` handles Cloud Sync and downloads |
+| `ai-core.js` | AI sorting without provider specifics: builds the request and JSON schema, validates the answers |
+| `electron/ai.js` | AI providers (Anthropic SDK, OpenAI, Gemini, Ollama), encrypted API keys, model lists |
 | `build/` | App icon and the NSIS installer script |
 | `scripts/make-installer.js` | Builds the Setup .exe from the packaged app |
 

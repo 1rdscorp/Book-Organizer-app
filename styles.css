@@ -530,3 +530,32 @@ dialog.wide { width: min(860px, calc(100vw - 24px)); }
   position: absolute; top: 6px; left: 12px; z-index: 1; font-size: 10px; font-weight: 700;
   background: #3f8a4f; color: #fff; padding: 1px 6px; border-radius: 4px;
 }
+
+/* ---------- AI assistant ---------- */
+html:not(.is-desktop) .ai-only { display: none !important; }
+#ai-settings { display: flex; flex-direction: column; gap: 10px; }
+.ai-key-row { display: flex; gap: 8px; align-items: flex-end; }
+.ai-key-row .grow { min-width: 0; }
+.ai-key-row small { color: #3f8a4f; font-weight: 600; }
+.ai-status { margin: 0; font-size: 13px; font-weight: 600; }
+.ai-status.ok { color: #3f8a4f; }
+.ai-status.error { color: var(--danger); }
+.ai-fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px 12px; margin: 0 0 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ai-fieldset legend { font-weight: 600; padding: 0 6px; }
+#ai-dialog label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
+#ai-dialog label.check input { width: auto; margin: 0; }
+#ai-dialog label.check small { color: var(--muted); }
+.ai-progress { display: flex; flex-direction: column; gap: 10px; padding: 24px 4px; }
+.ai-row { display: flex !important; flex-direction: row !important; gap: 12px; align-items: center; padding: 10px 4px; border-top: 1px solid var(--border); color: var(--text) !important; font-size: 13px !important; cursor: pointer; }
+.ai-row input { width: auto; flex: none; }
+.ai-row .dup-thumb { width: 36px; height: 54px; }
+.ai-change { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.ai-change strong { font-size: 14px; }
+.ai-change .from { color: var(--muted); text-decoration: line-through; }
+.ai-change .to { color: #3f8a4f; font-weight: 600; }
+.ai-conf { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--muted); flex: none; }
+.ai-conf.high { background: color-mix(in srgb, #3f8a4f 18%, transparent); color: #3f8a4f; }
+.ai-conf.low { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.ai-summary { margin: 0 0 6px; }
+.ai-error { color: var(--danger); font-size: 13px; margin: 0 0 8px; }
+.ai-key-row > .btn { align-self: flex-end; flex: none; }

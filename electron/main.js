@@ -6,6 +6,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const Scanner = require("../scanner.js");
 const registerSync = require("./sync.js");
+const registerAI = require("./ai.js");
 
 const ROOT = path.join(__dirname, "..");
 const IS_WIN = process.platform === "win32";
@@ -69,7 +70,9 @@ async function scanFolder(root) {
 
 // ---------- IPC ----------
 let syncModule = null;
+let aiModule = null;
 function registerIpc() {
+  aiModule = registerAI(ipcMain);
   syncModule = registerSync(ipcMain, { allowRoots, resolveInside, isAllowed: (p) => allowedRoots.has(keyOf(p)) });
   ipcMain.handle("pick-folders", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);
@@ -236,6 +239,7 @@ function buildMenu() {
         { type: "separator" },
         { label: "Find Books…", accelerator: "CmdOrCtrl+F", click: () => send("find") },
         { label: "Find Duplicates…", accelerator: "CmdOrCtrl+D", click: () => send("duplicates") },
+        { label: "Sort with AI…", accelerator: "CmdOrCtrl+Shift+A", click: () => send("ai-sort") },
         { type: "separator" },
         { label: "Delete All Books…", click: () => send("delete-all") },
       ],
@@ -262,6 +266,7 @@ function buildMenu() {
         { label: "Preferences…", accelerator: "CmdOrCtrl+,", click: () => send("settings") },
         { label: "Folders…", click: () => send("folders") },
         { label: "Cloud Sync && Downloads…", click: () => send("settings", "sync") },
+        { label: "AI Assistant…", click: () => send("settings", "ai") },
         { type: "separator" },
         { label: "Use Title && Cover from the Book File", type: "checkbox", checked: menuState.preferFileData, click: (item) => send("prefer-file", item.checked) },
         { label: "Look Up Missing Details Online", type: "checkbox", checked: menuState.autoLookup, click: (item) => send("auto-lookup", item.checked) },
@@ -311,6 +316,7 @@ app.whenReady().then(async () => {
   await loadRoots();
   registerIpc();
   await syncModule.load();
+  await aiModule.load();
   buildMenu();
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

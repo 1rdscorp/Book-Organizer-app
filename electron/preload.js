@@ -37,6 +37,15 @@ contextBridge.exposeInMainWorld("desktop", {
   folderStatus: (paths) => ipcRenderer.invoke("folder-status", paths),
   grantFolders: (paths) => ipcRenderer.invoke("grant-folders", paths),
   locateFolder: (name) => ipcRenderer.invoke("locate-folder", name),
+  // AI assistant (keys stay in the main process; only status and results come back)
+  aiStatus: () => ipcRenderer.invoke("ai-status"),
+  aiSet: (patch) => ipcRenderer.invoke("ai-set", patch),
+  aiSetKey: (provider, key) => ipcRenderer.invoke("ai-set-key", provider, key),
+  aiClearKey: (provider) => ipcRenderer.invoke("ai-clear-key", provider),
+  aiModels: (provider) => ipcRenderer.invoke("ai-models", provider),
+  aiTest: () => ipcRenderer.invoke("ai-test"),
+  aiSort: (payload) => ipcRenderer.invoke("ai-sort", payload),
+  aiOpenKeyPage: (provider) => ipcRenderer.invoke("ai-open-key-page", provider),
   setMenuState: (state) => ipcRenderer.send("menu-state", state),
   onMenu: (callback) => {
     ipcRenderer.removeAllListeners("menu");

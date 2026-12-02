@@ -597,6 +597,7 @@
     const items = [
       hasFile && { act: "open", label: inApp ? "📖 Read" : "Open file" },
       { act: "edit", label: "✏️ Edit details…" },
+      desktop && { act: "ai", label: "✨ Sort with AI…" },
       desktopLocation(book) && { act: "show", label: "📂 Show in folder" },
       localCopy(book) ? { act: "show-download", label: "✓ On this PC — show file" } : desktopLocation(book) && { act: "download", label: "⬇ Download to this PC" },
       localCopy(book) && { act: "remove-download", label: "Remove from this PC" },
@@ -640,6 +641,7 @@
       case "delete": deleteBook(book.id); break;
       case "delete-file": deleteBookFile(book.id); break;
       case "download": downloadBook(book); break;
+      case "ai": openAiDialog({ ids: [book.id] }); break;
       case "show-download": { const c = localCopy(book); if (c) desktop.showInFolder(c.root, c.relPath).then((err) => err && toast(err)); break; }
       case "remove-download": removeDownload(book); break;
     }
@@ -1437,6 +1439,7 @@
     f.readerFontSize.value = String(sizes.reduce((a, b) => (Math.abs(b - rs.fontSize) < Math.abs(a - rs.fontSize) ? b : a)));
     renderFolders();
     renderSyncSettings();
+    renderAiSettings();
     if (!settingsDialog.open) settingsDialog.showModal();
     const target = section && document.getElementById("settings-" + section);
     if (target) target.scrollIntoView({ block: "start" });
@@ -1760,6 +1763,321 @@
     toast(err ? `Removed from the list (the file couldn't be moved: ${err}).` : `The downloaded copy of “${book.title}” was moved to the Recycle Bin. The book is still on your network drive.`);
   }
 
+  // ---------- AI assistant (desktop app) ----------
+  // The provider, model and API key are managed in the main process (electron/ai.js); this page
+  // only sees the status and the validated suggestions.
+  const aiDialog = $("#ai-dialog");
+  const AI_BATCH = 25;
+  let aiState = null;
+  const aiModelLists = {};
+  let aiPreset = {};
+  let aiRun = null;
+
+  async function refreshAiStatus() {
+    if (!desktop) return null;
+    aiState = await desktop.aiStatus().catch(() => null);
+    return aiState;
+  }
+  const aiProvider = () => aiState && aiState.providers.find((p) => p.id === aiState.provider);
+  const aiConnected = () => { const p = aiProvider(); return !!(p && p.hasKey && aiState.model); };
+
+  async function renderAiSettings(message) {
+    const el = $("#ai-settings");
+    if (!el || !desktop) return;
+    if (!aiState) await refreshAiStatus();
+    if (!aiState) return;
+    const p = aiProvider();
+    const listed = aiModelLists[p.id] || [];
+    const options = listed.length ? listed : aiState.model ? [{ id: aiState.model, name: aiState.model }] : [];
+    const line = message ? message : aiConnected() ? { type: "ok", text: `Ready: ${p.name} · ${aiState.model}` } : { type: "", text: "Not connected yet." };
+    el.innerHTML = `
+      <p class="sync-intro">Let an AI model suggest genres, tags (such as series) and corrected titles for your books. Choose a provider and connect it with your own account. You review every suggestion before anything changes.</p>
+      <label>Provider
+        <select id="ai-provider">${aiState.providers.map((x) => `<option value="${x.id}"${x.id === p.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+      </label>
+      ${p.needsKey ? `
+        <div class="ai-key-row">
+          <label class="grow"><span>API key ${p.hasKey ? `<small>saved (…${esc(p.keyHint)})</small>` : ""}</span>
+            <input type="password" id="ai-key" autocomplete="off" spellcheck="false" placeholder="${p.hasKey ? "Paste a new key to replace it" : "Paste your API key here"}" />
+          </label>
+          <button type="button" class="btn" data-ai="save-key">Save key</button>
+        </div>
+        <div class="settings-buttons">
+          <button type="button" class="btn link" data-ai="get-key">Get an API key from ${esc(p.name.replace(/ \(.*\)$/, ""))} ↗</button>
+          ${p.hasKey ? `<button type="button" class="btn link danger" data-ai="clear-key">Remove key</button>` : ""}
+        </div>` : `
+        <label>Ollama address <input type="text" id="ai-ollama-url" value="${esc(aiState.ollamaUrl)}" spellcheck="false" /></label>
+        <p class="hint-small">Install Ollama, then download a model in it (for example with <code>ollama pull</code> and a model name). Your book details never leave your PC.</p>
+        <div class="settings-buttons"><button type="button" class="btn link" data-ai="get-key">Download Ollama ↗</button></div>`}
+      <div class="ai-key-row">
+        <label class="grow">Model
+          <select id="ai-model"${options.length ? "" : " disabled"}>${options.length
+            ? options.map((m) => `<option value="${esc(m.id)}"${m.id === aiState.model ? " selected" : ""}>${esc(m.name)}${m.name !== m.id ? ` (${esc(m.id)})` : ""}</option>`).join("")
+            : `<option>Connect first to see the models</option>`}</select>
+        </label>
+        <button type="button" class="btn" data-ai="models"${p.hasKey ? "" : " disabled"}>⟳ Load models</button>
+      </div>
+      <div class="settings-buttons"><button type="button" class="btn primary" data-ai="test"${p.hasKey ? "" : " disabled"}>Test connection</button></div>
+      <p class="ai-status ${line.type}" id="ai-status-line" aria-live="polite">${esc(line.text)}</p>
+      <p class="hint-small">When you run an AI sort, the title, author, year, file name, genre and tags of the chosen books are sent to ${esc(p.name.replace(/ \(.*\)$/, ""))}${p.id === "ollama" ? " on your PC" : ""}.${p.needsKey ? " Usage is billed to your account with the provider." : ""}${aiState.encrypted && p.needsKey ? " Your API key is stored encrypted by Windows and is only used by Book Organizer." : ""}</p>`;
+  }
+
+  async function loadAiModels(provider, { quiet = false } = {}) {
+    const res = await desktop.aiModels(provider);
+    if (!res.ok) { await renderAiSettings({ type: "error", text: res.error }); return false; }
+    aiModelLists[provider] = res.models;
+    aiState = res.status;
+    await renderAiSettings(quiet ? null : { type: "ok", text: `${res.models.length} model${res.models.length === 1 ? "" : "s"} available.${aiState.model ? ` Using ${aiState.model}.` : ""}` });
+    return true;
+  }
+
+  async function onAiSettingsClick(e) {
+    const btn = e.target.closest("[data-ai]");
+    if (!btn || !desktop) return;
+    const p = aiProvider();
+    switch (btn.dataset.ai) {
+      case "save-key": {
+        const input = $("#ai-key");
+        const res = await desktop.aiSetKey(p.id, input.value);
+        input.value = "";
+        if (!res.ok) { await renderAiSettings({ type: "error", text: res.error }); break; }
+        aiState = res.status;
+        await renderAiSettings({ type: "", text: "Key saved. Checking it…" });
+        if (await loadAiModels(p.id, { quiet: true })) await renderAiSettings({ type: "ok", text: `Connected to ${p.name}. Using ${aiState.model || "—"}.` });
+        break;
+      }
+      case "clear-key":
+        if (!confirm(`Remove your ${p.name} API key from this PC?`)) break;
+        aiState = await desktop.aiClearKey(p.id);
+        delete aiModelLists[p.id];
+        await renderAiSettings();
+        break;
+      case "get-key": desktop.aiOpenKeyPage(p.id); break;
+      case "models": await loadAiModels(p.id); break;
+      case "test": {
+        await renderAiSettings({ type: "", text: "Testing the connection…" });
+        const res = await desktop.aiTest();
+        await renderAiSettings(res.ok ? { type: "ok", text: res.message } : { type: "error", text: res.error });
+        break;
+      }
+    }
+  }
+  async function onAiSettingsChange(e) {
+    if (!desktop) return;
+    if (e.target.id === "ai-provider") {
+      aiState = await desktop.aiSet({ provider: e.target.value });
+      await renderAiSettings();
+      if (aiProvider().hasKey && !aiModelLists[aiState.provider]) loadAiModels(aiState.provider, { quiet: true });
+    } else if (e.target.id === "ai-model") {
+      aiState = await desktop.aiSet({ model: e.target.value });
+      await renderAiSettings();
+    } else if (e.target.id === "ai-ollama-url") {
+      aiState = await desktop.aiSet({ ollamaUrl: e.target.value });
+      delete aiModelLists.ollama;
+      await renderAiSettings();
+    }
+  }
+
+  // ---- The AI sort window: choose → progress → review → apply ----
+  async function openAiDialog(preset = {}) {
+    if (!desktop) return;
+    if (window.BookReader.isOpen()) window.BookReader.close();
+    await refreshAiStatus();
+    aiPreset = preset;
+    aiRun = null;
+    renderAiSetup();
+    if (!aiDialog.open) aiDialog.showModal();
+  }
+  function aiScopes() {
+    const visible = L.filterBooks(books, currentFilters());
+    const scopes = [];
+    const picked = (aiPreset.ids || []).filter((id) => books.some((b) => b.id === id));
+    if (picked.length) {
+      const one = picked.length === 1 && books.find((b) => b.id === picked[0]);
+      scopes.push({ id: "picked", label: one ? `“${one.title}”` : `The ${picked.length} chosen books`, ids: picked });
+    }
+    scopes.push({ id: "nogenre", label: "Books without a genre", ids: books.filter((b) => !b.genre).map((b) => b.id) });
+    if (visible.length !== books.length) scopes.push({ id: "visible", label: "Books shown now (current search and filters)", ids: visible.map((b) => b.id) });
+    scopes.push({ id: "all", label: "All books", ids: books.map((b) => b.id) });
+    return scopes;
+  }
+  function renderAiSetup() {
+    const body = $("#ai-body"), foot = $("#ai-foot");
+    if (!aiConnected()) {
+      body.innerHTML = `<div class="dup-empty"><h3>Connect an AI first</h3><p>Choose a provider and a model in Settings → AI assistant: Claude, OpenAI or Gemini with your own API key, or Ollama for free on your own PC.</p></div>`;
+      foot.innerHTML = `<span class="spacer"></span><button type="button" class="btn" data-close-ai>Cancel</button><button type="button" class="btn primary" data-ai-run="settings">Open AI settings</button>`;
+      return;
+    }
+    const p = aiProvider();
+    const scopes = aiScopes();
+    const first = scopes.find((s) => s.ids.length) || scopes[0];
+    body.innerHTML = `
+      <p class="hint">Using <strong>${esc(p.name)}</strong> · ${esc(aiState.model)} — <button type="button" class="btn link" data-ai-run="settings">change</button></p>
+      <fieldset class="ai-fieldset"><legend>Which books?</legend>
+        ${scopes.map((s) => `<label class="check"><input type="radio" name="ai-scope" value="${s.id}"${s === first ? " checked" : ""}${s.ids.length ? "" : " disabled"} /> ${esc(s.label)} <small>(${s.ids.length})</small></label>`).join("")}
+      </fieldset>
+      <fieldset class="ai-fieldset"><legend>What should the AI suggest?</legend>
+        <label class="check"><input type="checkbox" name="ai-genre" checked /> A genre for each book</label>
+        <label class="check"><input type="checkbox" name="ai-new-genres" /> Allow new genres beyond the standard list</label>
+        <label class="check"><input type="checkbox" name="ai-tags" checked /> Tags such as the series, sub-genre or audience</label>
+        <label class="check"><input type="checkbox" name="ai-fix" /> Correct titles and authors that look wrong (e.g. taken from messy file names)</label>
+      </fieldset>
+      <p class="hint-small">Nothing changes until you review and apply the suggestions.${p.needsKey ? " The provider bills your account for the requests." : ""}</p>`;
+    foot.innerHTML = `<span class="spacer"></span><button type="button" class="btn" data-close-ai>Cancel</button><button type="button" class="btn primary" data-ai-run="start">✨ Get suggestions</button>`;
+  }
+
+  function renderAiProgress() {
+    const total = aiRun.ids.length;
+    $("#ai-body").innerHTML = `
+      <div class="ai-progress">
+        <strong>Asking ${esc(aiProvider().name)}… ${aiRun.done} of ${total} book${total === 1 ? "" : "s"}</strong>
+        <div class="progress-bar"><i style="width:${Math.round((aiRun.done / total) * 100)}%"></i></div>
+        <span class="hint-small">${aiRun.suggestions.size} suggestion${aiRun.suggestions.size === 1 ? "" : "s"} so far.</span>
+      </div>`;
+    $("#ai-foot").innerHTML = `<span class="spacer"></span><button type="button" class="btn" data-ai-run="stop">Stop</button>`;
+  }
+
+  async function startAiSort() {
+    const field = (name) => aiDialog.querySelector(`[name="${name}"]`);
+    const checked = aiDialog.querySelector("[name=ai-scope]:checked");
+    const scope = aiScopes().find((s) => checked && s.id === checked.value);
+    const tasks = { genre: field("ai-genre").checked, tags: field("ai-tags").checked, fix: field("ai-fix").checked };
+    if (!tasks.genre && !tasks.tags && !tasks.fix) { toast("Choose at least one thing for the AI to suggest."); return; }
+    if (!scope || !scope.ids.length) return;
+    const allowNewGenres = field("ai-new-genres").checked;
+    const genres = Array.from(new Set([...S.ALL_GENRES, ...L.uniqueValues(books, "genre")]));
+    const run = (aiRun = { tasks, allowNewGenres, ids: scope.ids.slice(), suggestions: new Map(), done: 0, failed: 0, error: "", cancelled: false });
+    renderAiProgress();
+    for (let i = 0; i < run.ids.length; i += AI_BATCH) {
+      if (run.cancelled) break;
+      const chunk = run.ids.slice(i, i + AI_BATCH).map((id) => books.find((b) => b.id === id)).filter(Boolean);
+      const res = await desktop.aiSort({
+        books: chunk.map((b) => ({ id: b.id, title: b.title, author: b.author, year: b.year, file: b.filePath ? b.filePath.split("/").pop() : "", genre: b.genre, tags: b.tags })),
+        tasks, genres, allowNewGenres,
+      });
+      if (aiRun !== run) return; // the window was closed or restarted
+      if (res.ok) for (const s of res.suggestions) run.suggestions.set(s.id, s);
+      else {
+        run.failed += chunk.length;
+        run.error = res.error;
+        if (!run.suggestions.size) break; // e.g. a wrong key: no point sending the rest
+      }
+      run.done += chunk.length;
+      if (!run.cancelled) renderAiProgress();
+    }
+    if (aiRun === run) renderAiReview();
+  }
+
+  function aiChanges(run) {
+    const rows = [];
+    for (const [id, s] of run.suggestions) {
+      const b = books.find((x) => x.id === id);
+      if (!b) continue;
+      const change = {};
+      if (run.tasks.genre && s.genre && s.genre !== b.genre) change.genre = s.genre;
+      if (run.tasks.tags) {
+        const add = s.tags.filter((t) => !b.tags.some((x) => x.toLowerCase() === t));
+        if (add.length) change.tags = add;
+      }
+      if (run.tasks.fix) {
+        if (s.title && s.title !== b.title) change.title = s.title;
+        if (s.author && s.author !== b.author) change.author = s.author;
+      }
+      if (Object.keys(change).length) rows.push({ id, book: b, s, change });
+    }
+    return rows;
+  }
+
+  function renderAiReview() {
+    const run = aiRun;
+    run.rows = aiChanges(run);
+    const body = $("#ai-body"), foot = $("#ai-foot");
+    const errorNote = run.error ? `<p class="ai-error">${run.failed ? `${run.failed} book${run.failed === 1 ? "" : "s"} couldn't be sorted: ` : ""}${esc(run.error)}</p>` : "";
+    if (!run.rows.length) {
+      body.innerHTML = errorNote + `<div class="dup-empty"><h3>${run.suggestions.size ? "Nothing to change" : "No suggestions"}</h3><p>${run.suggestions.size ? "The AI agrees with how these books are sorted already." : "The AI didn't return suggestions for these books."}</p></div>`;
+      foot.innerHTML = `<span class="spacer"></span><button type="button" class="btn" data-ai-run="back">Back</button><button type="button" class="btn primary" data-close-ai>Done</button>`;
+      return;
+    }
+    const arrow = (from, to) => `${from ? `<span class="from">${esc(from)}</span> → ` : ""}<span class="to">${esc(to)}</span>`;
+    body.innerHTML = errorNote + `<p class="ai-summary"><strong>${run.rows.length} book${run.rows.length === 1 ? "" : "s"}</strong> with suggestions (of ${run.done} checked). Untick anything you don't want; low-confidence suggestions start unticked.</p>` +
+      run.rows.map((r, i) => {
+        const local = coverUrls.get(r.id);
+        const img = r.book.hideCover ? "" : local || r.book.cover;
+        return `
+        <label class="ai-row">
+          <input type="checkbox" data-ai-row="${i}"${r.s.confidence === "low" ? "" : " checked"} />
+          <span class="dup-thumb" style="--hue:${hueFor(r.book.title + r.book.author)}">${img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer" data-cover />` : ""}</span>
+          <span class="ai-change">
+            <strong>${r.change.title ? arrow(r.book.title, r.change.title) : esc(r.book.title)}</strong>
+            <span>${r.change.author ? arrow(r.book.author, r.change.author) : esc(r.book.author || "Unknown author")}</span>
+            ${r.change.genre ? `<span>Genre: ${arrow(r.book.genre || "none", r.change.genre)}</span>` : ""}
+            ${r.change.tags ? `<span>Tags: <span class="to">+ ${esc(r.change.tags.join(", "))}</span></span>` : ""}
+          </span>
+          <span class="ai-conf ${r.s.confidence}">${r.s.confidence}</span>
+        </label>`;
+      }).join("");
+    foot.innerHTML = `
+      <button type="button" class="btn link" data-ai-run="all">Select all</button>
+      <button type="button" class="btn link" data-ai-run="none">Select none</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-close-ai>Cancel</button>
+      <button type="button" class="btn primary" data-ai-run="apply" id="ai-apply">Apply selected</button>`;
+    updateAiApplyLabel();
+  }
+  function updateAiApplyLabel() {
+    const btn = $("#ai-apply");
+    if (!btn) return;
+    const n = aiDialog.querySelectorAll("[data-ai-row]:checked").length;
+    btn.textContent = `Apply ${n} suggestion${n === 1 ? "" : "s"}`;
+    btn.disabled = !n;
+  }
+
+  function applyAi() {
+    const chosen = Array.from(aiDialog.querySelectorAll("[data-ai-row]:checked")).map((i) => aiRun.rows[Number(i.dataset.aiRow)]);
+    const undo = [];
+    for (const r of chosen) {
+      const idx = books.findIndex((b) => b.id === r.id);
+      if (idx < 0) continue;
+      const cur = books[idx];
+      undo.push({ id: cur.id, genre: cur.genre, tags: cur.tags.slice(), title: cur.title, author: cur.author });
+      const patch = {};
+      if (r.change.genre) patch.genre = r.change.genre;
+      if (r.change.tags) patch.tags = [...cur.tags, ...r.change.tags];
+      if (r.change.title) patch.title = r.change.title;
+      if (r.change.author) patch.author = r.change.author;
+      books[idx] = L.normalizeBook(patch, cur);
+    }
+    save();
+    render();
+    aiDialog.close();
+    toast(`AI suggestions applied to ${undo.length} book${undo.length === 1 ? "" : "s"}.`, {
+      label: "Undo",
+      run: () => {
+        for (const u of undo) {
+          const i = books.findIndex((b) => b.id === u.id);
+          if (i >= 0) books[i] = L.normalizeBook({ genre: u.genre, tags: u.tags, title: u.title, author: u.author }, books[i]);
+        }
+        save();
+        render();
+      },
+    });
+  }
+
+  function onAiDialogClick(e) {
+    if (e.target === aiDialog || e.target.closest("[data-close-ai]")) { aiDialog.close(); return; }
+    const btn = e.target.closest("[data-ai-run]");
+    if (!btn) return;
+    switch (btn.dataset.aiRun) {
+      case "settings": aiDialog.close(); openSettings("ai"); break;
+      case "start": startAiSort(); break;
+      case "stop": if (aiRun) { aiRun.cancelled = true; btn.disabled = true; btn.textContent = "Stopping…"; } break;
+      case "back": aiRun = null; renderAiSetup(); break;
+      case "all": aiDialog.querySelectorAll("[data-ai-row]").forEach((i) => { i.checked = true; }); updateAiApplyLabel(); break;
+      case "none": aiDialog.querySelectorAll("[data-ai-row]").forEach((i) => { i.checked = false; }); updateAiApplyLabel(); break;
+      case "apply": applyAi(); break;
+    }
+  }
+
   // ---------- Duplicates ----------
   const dupDialog = $("#dup-dialog");
   let dupGroups = [];
@@ -1880,6 +2198,7 @@
       duplicates: openDuplicates,
       folders: () => openSettings("folders"),
       "sync-now": () => (sync.enabled ? syncNow({ quiet: false }) : openSettings("sync")),
+      "ai-sort": () => openAiDialog(),
       find: () => { const el = $("#search"); el.focus(); el.select(); },
       settings: () => openSettings(value),
       view: () => setPref("view", value === "list" ? "list" : "grid"),
@@ -2059,6 +2378,7 @@
       "export-json": exportJson,
       "refresh-files": enqueueRefresh,
       duplicates: openDuplicates,
+      "ai-sort": () => openAiDialog(),
       settings: () => openSettings(),
       "export-csv": exportCsv,
       import: () => $("#import-file").click(),
@@ -2125,7 +2445,7 @@
 
     // Keyboard shortcuts: "/" focuses search, "n" adds a book.
     document.addEventListener("keydown", (e) => {
-      if (dialog.open || settingsDialog.open || dupDialog.open || !ctxMenu.hidden || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (dialog.open || settingsDialog.open || dupDialog.open || aiDialog.open || !ctxMenu.hidden || window.BookReader.isOpen() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
       if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
       else if (e.key === "n") { e.preventDefault(); openDialog(null); }
@@ -2156,6 +2476,12 @@
   if (desktop && desktop.onMenu) desktop.onMenu(handleMenu);
   if (desktop) {
     $("#sync-settings").addEventListener("click", onSyncSettingsClick);
+    $("#ai-settings").addEventListener("click", onAiSettingsClick);
+    $("#ai-settings").addEventListener("change", onAiSettingsChange);
+    $("#btn-ai").addEventListener("click", () => openAiDialog());
+    aiDialog.addEventListener("click", onAiDialogClick);
+    aiDialog.addEventListener("change", (e) => { if (e.target.matches("[data-ai-row]")) updateAiApplyLabel(); });
+    aiDialog.addEventListener("close", () => { if (aiRun) aiRun.cancelled = true; aiRun = null; });
     $("#sync-indicator").addEventListener("click", () => openSettings("sync"));
     desktop.onDownloadProgress(({ bookId, done, total }) => {
       if (!activeDownloads.has(bookId)) return;

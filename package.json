@@ -35,6 +35,7 @@
       "app.js",
       "lib.js",
       "scanner.js",
+      "ai-core.js",
       "vendor/**",
       "reader.js",
       "electron/**",
@@ -48,5 +49,8 @@
     "portable": {
       "artifactName": "Book-Organizer-Portable-${version}.exe"
     }
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.10.0"
   }
 }
