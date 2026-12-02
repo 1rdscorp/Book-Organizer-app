@@ -86,10 +86,48 @@
     return pdfReady;
   }
   /** Open a PDF reading only the byte ranges PDF.js asks for (large files are never loaded whole). */
+  /**
+   * Supplies PDF.js with the data it loads on demand: the JBIG2 / JPEG 2000 / colour decoders
+   * (scanned books often store every page as a JBIG2 or JPEG 2000 image), CJK character maps and
+   * the standard fonts. Each file ships as vendor/pdfjs/data/<dir>/<file>.js (see
+   * scripts/vendor-pdfjs.js) because pages opened from file:// can't fetch() local files.
+   */
+  const pdfDataCache = new Map();
+  class BundledPdfData {
+    constructor() { /* base URLs are unused: everything comes from the bundled data scripts */ }
+    async fetch({ kind, filename }) {
+      const dir = { wasmUrl: "wasm", cMapUrl: "cmaps", standardFontDataUrl: "standard_fonts" }[kind];
+      if (!dir || !/^[\w.+-]+$/.test(String(filename))) throw new Error(`Unknown PDF data: ${kind} ${filename}`);
+      const key = `${dir}/${filename}`;
+      if (!pdfDataCache.has(key)) {
+        pdfDataCache.set(key, (async () => {
+          const store = (globalThis.__pdfjsData = globalThis.__pdfjsData || {});
+          if (!store[key]) await loadScript(`vendor/pdfjs/data/${key}.js`);
+          const b64 = store[key];
+          delete store[key]; // keep only the decoded copy
+          if (!b64) throw new Error(`Missing PDF data: ${key}`);
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return bytes;
+        })().catch((err) => { pdfDataCache.delete(key); throw err; }));
+      }
+      return pdfDataCache.get(key);
+    }
+  }
+  const PDF_DATA_OPTIONS = {
+    BinaryDataFactory: BundledPdfData,
+    useWorkerFetch: false,
+    wasmUrl: "bundled/wasm/",
+    cMapUrl: "bundled/cmaps/",
+    cMapPacked: true,
+    standardFontDataUrl: "bundled/standard_fonts/",
+  };
+
   async function openPdfDocument(file) {
     const pdfjs = await loadPdfJs();
     const initial = new Uint8Array(await file.slice(0, Math.min(file.size, 256 * 1024)).arrayBuffer());
-    const common = { isEvalSupported: false, disableFontFace: false, verbosity: 0 };
+    const common = { isEvalSupported: false, disableFontFace: false, verbosity: 0, ...PDF_DATA_OPTIONS };
     if (file.size <= initial.length) return pdfjs.getDocument({ data: initial, ...common }).promise;
     const transport = new pdfjs.PDFDataRangeTransport(file.size, initial);
     transport.requestDataRange = (begin, end) => {
@@ -103,6 +141,46 @@
   function destroyPdf(doc) {
     try { (doc.loadingTask || doc).destroy(); } catch { /* already gone */ }
   }
+  /**
+   * PDF.js recolours text and drawings for the sepia/dark themes, but not images — and scanned
+   * books are one big image per page, so they'd stay white. When a rendered page is still mostly
+   * white, tint it: sepia multiplies by the page colour; dark inverts it and maps black/white to
+   * the theme's background/text colours.
+   */
+  function tintScannedPage(canvas, theme) {
+    const ctx = canvas.getContext("2d");
+    const { width: w, height: h } = canvas;
+    if (!w || !h) return;
+    const step = Math.max(1, Math.floor(Math.min(w, h) / 60));
+    let white = 0, total = 0;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const i = (y * w + x) * 4;
+        total++;
+        if (data[i] > 235 && data[i + 1] > 235 && data[i + 2] > 235) white++;
+      }
+    }
+    if (white / total < 0.6) return; // already recoloured (or a dark page): leave it alone
+    ctx.save();
+    if (theme === THEMES.dark) {
+      ctx.globalCompositeOperation = "difference"; // invert: white paper → black, black ink → white
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = "multiply"; // white ink → the theme's text colour
+      ctx.fillStyle = theme.fg;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = "lighten"; // black paper → the theme's background
+      ctx.fillStyle = theme.bg;
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      ctx.globalCompositeOperation = "multiply"; // white paper → sepia, ink stays dark
+      ctx.fillStyle = theme.bg;
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
+  }
+
   function canvasToBlob(canvas, type = "image/jpeg", quality = 0.85) {
     return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
   }
@@ -713,6 +791,7 @@
         const t = THEMES[settings.theme];
         const pageColors = settings.theme === "light" ? null : { background: t.bg, foreground: t.fg };
         await page.render({ canvas, viewport, ...(pageColors ? { pageColors } : {}) }).promise;
+        if (pageColors) tintScannedPage(canvas, t);
         el.dataset.aspect = String(base.height / base.width);
         el.dataset.loaded = "1";
         el.style.height = "auto";

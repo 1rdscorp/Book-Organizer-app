@@ -84,7 +84,12 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - If you already cataloged a printed copy of a book, its ebook is attached to that entry instead of creating a duplicate.
 
 ### Built-in reader
-- Read **EPUB, PDF, FB2 and CBZ** books inside the app. Click **📖 Read** on a book's cover, or in its details.
+- Read **EPUB, PDF, FB2 and CBZ** books inside the app. PDFs that need more than the basics also work:
+  - **scanned books**, whose pages are JBIG2 or JPEG 2000 images,
+  - PDFs that rely on **standard fonts** they don't embed,
+  - **Chinese, Japanese and Korean** text.
+
+  The decoders, fonts and character maps PDF.js needs for these ship with the app, in `vendor/pdfjs/data`, and load only when a PDF needs them. In the sepia and dark themes, scanned pages are tinted too. Click **📖 Read** on a book's cover, or in its details.
 - The table of contents comes from the book (PDF bookmarks for PDFs), and links inside the book work.
 - Light, sepia and dark reading themes that recolor the pages themselves (PDF page backgrounds and text included) as well as the toolbar. Adjustable text size (or zoom for PDFs and comics), and a serif or sans-serif font.
 - **Full screen** (`⛶` button or the `F` key): the toolbar slides away while you read and comes back when you move the mouse. `Esc` leaves full screen.
@@ -188,7 +193,7 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `lib.js` | Pure logic with no DOM code: validation, search/filter/sort/group, stats, CSV, merge |
 | `scanner.js` | Ebook handling with no DOM code: file-name parsing, EPUB/PDF/MOBI/FB2/CBZ metadata and covers, genre classification, online matching |
 | `reader.js` | Built-in reader (EPUB, PDF, FB2, CBZ) and PDF cover rendering |
-| `vendor/pdfjs/` | PDF.js, bundled into plain scripts by `npm run vendor:pdfjs` so it works from `file://` |
+| `vendor/pdfjs/` | PDF.js, bundled into plain scripts by `npm run vendor:pdfjs` so it works from `file://`, plus its image decoders, character maps and standard fonts in `data/` |
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
 | `test/` | Unit tests for `lib.js` and `scanner.js` |
 | `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files; `sync.js` handles Cloud Sync and downloads |
