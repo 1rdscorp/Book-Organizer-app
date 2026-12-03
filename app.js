@@ -22,7 +22,7 @@
   const sync = { enabled: false, busy: false, again: false, lastMtime: 0, timer: null, poll: null, status: "off", message: "", lastSyncAt: null, savedBy: "", savedAt: "" };
   let syncCfg = { folder: "", libraryFile: "", downloadDir: "", computer: "" };
   const prefs = Object.assign(
-    { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false, media: "",
+    { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false, media: "", favorites: false,
       autoLookup: true, preferFileData: true, openWith: "reader", theme: "system" },
     safeParse(storageGet(PREFS_KEY)) || {}
   );
@@ -113,7 +113,7 @@
     if (desktop && desktop.setMenuState) {
       desktop.setMenuState({
         view: prefs.view, group: prefs.group, sort: prefs.sort, autoLookup: !!prefs.autoLookup,
-        preferFileData: !!prefs.preferFileData, openWith: prefs.openWith, theme: prefs.theme,
+        preferFileData: !!prefs.preferFileData, openWith: prefs.openWith, theme: prefs.theme, favorites: !!prefs.favorites,
       });
     }
   }
@@ -168,7 +168,9 @@
       const progress = inApp ? window.BookReader.getProgress(b.id) : null;
       chip = `<span class="read-chip" role="button" data-read="${esc(b.id)}" title="${inApp ? "Read in Book Organizer" : "Open the file"}">${inApp ? "📖 Read" : "Open"}${progress && progress.percent ? `<span class="pct">${progress.percent}%</span>` : ""}</span>`;
     }
+    const fav = `<span class="fav-btn${b.favorite ? " on" : ""}" role="button" data-fav="${esc(b.id)}" aria-pressed="${b.favorite}" aria-label="${b.favorite ? "Remove from Favorites" : "Add to Favorites"}" title="${b.favorite ? "In your Favorites — click to remove" : "Add to Favorites"}">${b.favorite ? "♥" : "♡"}</span>`;
     return `<div class="cover${loading}" style="--hue:${hueFor(b.title + b.author)}">
+      ${fav}
       ${b.format ? `<span class="fmt">${esc(b.format.toUpperCase())}</span>` : ""}
       ${localCopy(b) ? `<span class="dl-badge" title="Downloaded to this PC">⬇ On this PC</span>` : ""}
       ${chip}
@@ -209,6 +211,7 @@
     return {
       query, status: prefs.status, genre: prefs.genre, shelf: prefs.shelf, tag: prefs.tag,
       minRating: Number(prefs.minRating) || 0, folderId: prefs.folderId, unmatched: prefs.unmatched, media: prefs.media || "",
+      favorites: !!prefs.favorites,
     };
   }
 
@@ -243,6 +246,10 @@
     $("#status-tabs").innerHTML = tabs
       .map(([v, label]) => `<button type="button" role="radio" data-status="${v}" aria-checked="${prefs.status === v}">${label}<span class="n">${counts[v] || 0}</span></button>`)
       .join("");
+    const favBtn = $("#filter-fav");
+    favBtn.setAttribute("aria-pressed", String(!!prefs.favorites));
+    favBtn.innerHTML = `${prefs.favorites ? "♥" : "♡"} Favorites<span class="n">${s.favorites}</span>`;
+    favBtn.title = prefs.favorites ? "Showing only your Favorites — click to show all books" : "Show only your Favorites";
   }
 
   function fillSelect(select, values, allLabel, selected) {
@@ -279,6 +286,8 @@
     $("#filter-unmatched-label").textContent = `Only books not found online (${unmatched})`;
     $("#genre-list").innerHTML = genres.map((g) => `<option value="${esc(g)}">`).join("");
     $("#shelf-list").innerHTML = shelves.map((s) => `<option value="${esc(s)}">`).join("");
+    $("#series-list").innerHTML = L.uniqueValues(books, "series").map((v) => `<option value="${esc(v)}">`).join("");
+    if (!$("#language-list").children.length) $("#language-list").innerHTML = COMMON_LANGUAGES.map((c) => `<option value="${esc(L.languageName(c))}">`).join("");
   }
 
   function renderBooks() {
@@ -300,6 +309,7 @@
         <div class="book-meta">
           <div class="book-title">${esc(b.title)}</div>
           <div class="book-author">${esc(b.author || "Unknown author")}</div>
+          ${b.series ? `<div class="book-extra meta-series" title="Series">${esc(L.seriesLabel(b))}</div>` : ""}
           ${isAudio(b) && (b.narrator || b.duration) ? `<div class="book-extra meta-narrator">🎧 ${esc([b.narrator && "Read by " + b.narrator, b.duration && L.formatDuration(b.duration)].filter(Boolean).join(" · "))}</div>` : ""}
           <div class="book-extra">${esc([b.genre, b.year, b.shelf].filter(Boolean).join(" · "))}</div>
           <div class="book-row">
@@ -330,6 +340,10 @@
         <button type="button" class="btn" data-empty="add">+ Add book</button>
         <button type="button" class="btn" data-empty="sample">Load sample books</button>
         <button type="button" class="btn" data-empty="import">Import a file</button>`;
+      empty.hidden = false;
+    } else if (!list.length && prefs.favorites && !books.some((b) => b.favorite)) {
+      empty.innerHTML = `<h2>No favorites yet</h2><p>Click ♡ on a book's cover, or right-click a book and choose <strong>Add to Favorites</strong>.</p>
+        <button type="button" class="btn" data-empty="reset">Show all books</button>`;
       empty.hidden = false;
     } else if (!list.length) {
       empty.innerHTML = `<h2>No matching books</h2><p>Try a different search or clear your filters.</p>
@@ -381,9 +395,11 @@
     }
     form.elements.title.classList.remove("invalid");
     const b = book || {};
-    for (const name of ["isbn", "title", "author", "narrator", "genre", "shelf", "year", "pages", "publisher", "cover", "notes"]) {
+    for (const name of ["isbn", "title", "author", "narrator", "genre", "shelf", "year", "pages", "publisher", "cover", "notes", "series", "seriesIndex", "description"]) {
       form.elements[name].value = b[name] ?? "";
     }
+    form.elements.language.value = b.language ? L.languageName(b.language) : "";
+    form.elements.favorite.checked = !!b.favorite;
     // Audiobooks: narrator and length instead of pages.
     const audio = isAudio(book);
     $("#narrator-wrap").hidden = !audio;
@@ -409,7 +425,19 @@
   function readForm() {
     const fd = new FormData(form);
     const data = Object.fromEntries(fd.entries());
+    data.favorite = form.elements.favorite.checked;
+    data.language = languageFromInput(data.language);
     return data;
+  }
+  // Languages offered in the Edit window ("Russian", "English"…); any ISO code or name also works.
+  const COMMON_LANGUAGES = ["en", "ru", "uk", "be", "de", "fr", "es", "it", "pt", "pl", "cs", "nl", "sv", "no", "da", "fi", "el", "tr", "he", "ar", "ja", "zh", "ko", "hi", "kk", "la", "bg", "sr", "hr", "ro", "hu", "lt", "lv", "et", "ka", "hy"];
+  function languageFromInput(value) {
+    const v = String(value || "").trim();
+    if (!v) return "";
+    const code = L.normalizeLanguage(v);
+    if (code) return code;
+    const lower = v.toLowerCase();
+    return COMMON_LANGUAGES.find((c) => L.languageName(c).toLowerCase() === lower) || "";
   }
 
   async function onSubmit(e) {
@@ -453,7 +481,7 @@
   }
 
   // ---------- Picture in the Add/Edit window ----------
-  const COVER_HINT = "You can also drag a picture onto this window or paste one (Ctrl+V). JPG, PNG, WebP or GIF.";
+  const COVER_HINT = "You can also drag a picture onto this window, paste one (Ctrl+V), or right-click the picture. JPG, PNG, WebP or GIF.";
   // Applied on Save: { kind: "upload", blob, url } | { kind: "remove" } | { kind: "url" } (a cover link replaces an uploaded picture) | null
   let pendingCover = null;
   function clearPendingCover() {
@@ -517,8 +545,98 @@
     if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
     stampCover(id, null);
   }
+  /** A small right-click menu inside a dialog (dialogs sit above the page, so the book menu can't be used). */
+  function popupMenu(host, x, y, items) {
+    host.querySelectorAll(".ctx-menu.popup").forEach((m) => m.remove());
+    const menu = document.createElement("div");
+    menu.className = "ctx-menu popup";
+    menu.setAttribute("role", "menu");
+    const list = items.filter(Boolean);
+    menu.innerHTML = list.map((it, i) => (it === "sep" ? `<div class="ctx-sep" role="separator"></div>`
+      : `<button type="button" role="menuitem" data-i="${i}"${it.disabled ? " disabled" : ""}>${esc(it.label)}</button>`)).join("");
+    host.appendChild(menu);
+    const r = menu.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + "px";
+    menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + "px";
+    const close = () => {
+      menu.remove();
+      document.removeEventListener("mousedown", outside, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", close);
+    };
+    const outside = (e) => { if (!menu.contains(e.target)) close(); };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const btns = Array.from(menu.querySelectorAll("button:not([disabled])"));
+        const i = btns.indexOf(document.activeElement);
+        btns[(i + (e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length].focus();
+      }
+    };
+    menu.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-i]");
+      if (!b) return;
+      close();
+      list[Number(b.dataset.i)].run();
+    });
+    document.addEventListener("mousedown", outside, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", close);
+    const first = menu.querySelector("button:not([disabled])");
+    if (first) first.focus();
+  }
+  /** Put a picture from the clipboard on the book (right-click → Paste picture). */
+  async function pasteCoverFromClipboard() {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.read) throw new Error("no clipboard");
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find((t) => /^image\//.test(t));
+        if (type) { const blob = await item.getType(type); acceptCoverImage(new File([blob], "pasted." + type.split("/")[1], { type })); return; }
+      }
+      // A copied picture link works too.
+      const text = (await navigator.clipboard.readText().catch(() => "")).trim();
+      if (/^https?:\/\/\S+$/i.test(text)) {
+        form.elements.cover.value = text;
+        form.elements.cover.dispatchEvent(new Event("input"));
+        coverHint("Picture link pasted — click Save to keep it.");
+        return;
+      }
+      coverHint("There's no picture on the clipboard. Copy one first (e.g. right-click a picture in your browser → Copy image).", true);
+    } catch {
+      coverHint("Couldn't read the clipboard here — press Ctrl+V instead.", true);
+    }
+  }
+  /** Copy the picture shown in the Edit window. */
+  async function copyCoverPicture() {
+    const img = $("#cover-preview-img");
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      const blob = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error("no image"))), "image/png"));
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      coverHint("Picture copied.");
+    } catch {
+      // A picture from another website can't be copied as an image; copy its link instead.
+      if (/^https?:/i.test(img.src) && navigator.clipboard) { await navigator.clipboard.writeText(img.src).catch(() => {}); coverHint("Picture link copied."); }
+      else coverHint("Couldn't copy the picture.", true);
+    }
+  }
   function bindCoverEditor() {
     const fileInput = $("#cover-file");
+    // Right-click the picture: paste, upload, copy or remove it.
+    $("#cover-preview").addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const has = !$("#cover-preview-img").hidden;
+      popupMenu(dialog, e.clientX, e.clientY, [
+        { label: "📋 Paste picture", run: pasteCoverFromClipboard },
+        { label: "📷 Upload picture…", run: () => fileInput.click() },
+        has && { label: "Copy picture", run: copyCoverPicture },
+        "sep",
+        { label: "Remove picture", disabled: !has, run: () => $("#btn-cover-remove").click() },
+      ]);
+    });
     $("#btn-cover-upload").addEventListener("click", () => fileInput.click());
     fileInput.addEventListener("change", () => {
       acceptCoverImage(fileInput.files[0]);
@@ -561,6 +679,17 @@
       acceptCoverImage(item.getAsFile());
     });
     dialog.addEventListener("close", clearPendingCover);
+  }
+
+  function toggleFavorite(id, value) {
+    const idx = books.findIndex((b) => b.id === id);
+    if (idx < 0) return;
+    const on = value == null ? !books[idx].favorite : !!value;
+    books[idx] = L.normalizeBook({ favorite: on }, books[idx]);
+    save();
+    renderStats();
+    renderBooks();
+    toast(on ? `♥ Added “${books[idx].title}” to Favorites` : `Removed “${books[idx].title}” from Favorites`);
   }
 
   function deleteBook(id) {
@@ -658,6 +787,7 @@
       hasFile && { act: "open", label: inApp ? (isAudio(book) ? (window.AudioPlayer.currentBookId() === book.id ? "🎧 Playing — show player" : "🎧 Listen") : "📖 Read") : "Open file" },
       hasFile && isAudio(book) && inApp && window.BookReader.getProgress(book.id) && { act: "restart", label: "⏮ Listen from the beginning" },
       { act: "edit", label: "✏️ Edit details…" },
+      { act: "fav", label: book.favorite ? "♥ Remove from Favorites" : "♡ Add to Favorites" },
       desktop && { act: "ai", label: "✨ Sort with AI…" },
       desktopLocation(book) && { act: "show", label: "📂 Show in folder" },
       localCopy(book) ? { act: "show-download", label: "✓ On this PC — show file" } : desktopLocation(book) && { act: "download", label: "⬇ Download to this PC" },
@@ -693,6 +823,7 @@
       case "open": openBook(book); break;
       case "restart": listen(book, { fromStart: true }); break;
       case "edit": openDialog(book); break;
+      case "fav": toggleFavorite(book.id); break;
       case "show": {
         const loc = desktopLocation(book);
         if (loc) desktop.showInFolder(loc.root, loc.relPath).then((err) => err && toast(err));
@@ -969,6 +1100,8 @@
         if (!meta.author && info.author) meta.author = info.author;
         if (info.cover) meta.coverBlob = info.cover;
         if (info.pages) meta.pages = info.pages;
+        if (!meta.isbn && info.isbn) meta.isbn = info.isbn;
+        if (!meta.description && info.description) meta.description = info.description;
       } catch { /* damaged, encrypted or very slow PDF: keep what we have */ }
     }
     return meta;
@@ -1146,18 +1279,23 @@
         showProgress(`Reading “${item.relPath.split("/").pop()}”… (${added} new so far)`, null);
         const meta = await readBookFile(file, filePath);
         const fileFields = { format: meta.format, filePath, folderId: folder.id, fileSize: file.size };
+        const fromFile = { series: meta.series || "", seriesIndex: meta.seriesIndex ?? null, language: meta.language || "", description: meta.description || "" };
 
         // A physical copy you already cataloged by hand? Attach the file to it instead of duplicating.
         const twin = books.find((b) => !b.filePath && ((meta.isbn && b.isbn === meta.isbn) ||
           (meta.author && normKey(b.title) === normKey(meta.title) && normKey(b.author) === normKey(meta.author))));
         if (twin) {
-          books[books.indexOf(twin)] = L.normalizeBook(fileFields, twin);
+          const extra = {};
+          for (const [k, v] of Object.entries(fromFile)) if (v != null && v !== "" && !twin[k]) extra[k] = v;
+          if (extra.series == null) delete extra.seriesIndex;
+          books[books.indexOf(twin)] = L.normalizeBook({ ...fileFields, ...extra }, twin);
           if (meta.coverBlob && !twin.hideCover && !twin.customCover && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
           linked++;
           continue;
         }
         const book = L.normalizeBook({
           ...fileFields,
+          ...fromFile,
           title: meta.title || file.name.replace(/\.[^.]+$/, ""),
           author: meta.author,
           isbn: meta.isbn,
@@ -1262,6 +1400,10 @@
         publisher: pb.publisher,
         genre: pb.genre || S.classifyGenre(pb.subjects).genre,
         duration: pb.duration,
+        series: pb.series,
+        seriesIndex: pb.seriesIndex,
+        language: pb.language,
+        description: pb.description,
         tracks: multi ? paths.map((p, i) => ({ path: p, title: pb.trackTitles[i], duration: pb.trackDurations[i] })) : [],
         chapters: multi ? [] : pb.chapters,
         status: "to-read",
@@ -1349,6 +1491,9 @@
     // Title/author read from the book file win when "Use the title and cover from the book file" is on.
     // A Russian (Cyrillic) title never gets replaced by a match in another script (a translation).
     const otherScript = L.scriptOf(book.title) === "cyrillic" && L.scriptOf(m.title) !== "cyrillic";
+    // Online titles can carry the series: "Guards! Guards! (Discworld #8)".
+    const sp = L.splitSeries(m.title || "");
+    if (sp.series) m = { ...m, title: sp.title, series: m.series || sp.series, seriesIndex: m.seriesIndex ?? sp.index };
     const keepFile = (prefs.preferFileData && book.metaSource === "file") || otherScript;
     return L.normalizeBook({
       lookup: "matched",
@@ -1359,6 +1504,10 @@
       isbn: book.isbn || (otherScript ? "" : m.isbn),
       year: m.year || book.year,
       pages: isAudio(book) ? book.pages : book.pages || m.pages,
+      description: book.description || (otherScript ? "" : m.description || ""),
+      language: book.language || (otherScript ? "" : m.language || ""),
+      series: book.series || m.series || "",
+      seriesIndex: book.series ? book.seriesIndex : m.series ? m.seriesIndex : null,
       publisher: book.publisher || m.publisher,
       genre: folderGenre || (online.genre && (online.strong || !book.genre) ? online.genre : book.genre),
     }, book);
@@ -1688,7 +1837,8 @@
         if (meta.author && meta.author !== cur.author) patch.author = meta.author;
         patch.metaSource = "file";
       }
-      for (const k of ["isbn", "year", "publisher", "pages"]) if (!cur[k] && meta[k]) patch[k] = meta[k];
+      for (const k of ["isbn", "year", "publisher", "pages", "language", "description"]) if (!cur[k] && meta[k]) patch[k] = meta[k];
+      if (!cur.series && meta.series) Object.assign(patch, { series: meta.series, seriesIndex: meta.seriesIndex ?? null });
       if (Object.keys(patch).some((k) => k !== "metaSource")) changed++;
       if (Object.keys(patch).length) books[idx] = L.normalizeBook(patch, cur);
       if (meta.coverBlob && !cur.hideCover && !cur.customCover && (await storeCover(b.id, meta.coverBlob))) covers++;
@@ -2490,6 +2640,7 @@
       "prefer-file": () => setPref("preferFileData", !!value),
       "open-with": () => setPref("openWith", value === "system" ? "system" : "reader"),
       theme: () => setPref("theme", ["light", "dark"].includes(value) ? value : "system"),
+      favorites: () => setPref("favorites", !!value),
     };
     if (commands[cmd]) commands[cmd]();
   }
@@ -2538,6 +2689,10 @@
     setIf("isbn", c.isbn);
     if (!f.pages.value) setIf("pages", c.pages);
     if (!f.publisher.value) setIf("publisher", c.publisher);
+    if (!f.description.value) setIf("description", L.cleanDescription(c.description));
+    if (!f.language.value && c.language) f.language.value = L.languageName(L.normalizeLanguage(c.language));
+    const sp = L.splitSeries(f.title.value);
+    if (sp.series && !f.series.value) { f.title.value = sp.title; f.series.value = sp.series; f.seriesIndex.value = sp.index ?? ""; }
     const g = S.classifyGenre(c.subjects);
     if (g.genre && (g.strong || !f.genre.value)) f.genre.value = g.genre;
     appliedCandidate = true;
@@ -2622,6 +2777,8 @@
     $("#group").addEventListener("change", (e) => { prefs.group = e.target.value; savePrefs(); renderBooks(); });
     bindDragAndDrop();
     $("#books").addEventListener("click", (e) => {
+      const favEl = e.target.closest("[data-fav]");
+      if (favEl) { e.stopPropagation(); toggleFavorite(favEl.dataset.fav); return; }
       const chip = e.target.closest("[data-read]");
       if (chip) {
         e.stopPropagation();
@@ -2643,9 +2800,10 @@
     }
     $("#filter-folder").addEventListener("change", (e) => { prefs.folderId = e.target.value; savePrefs(); render(); });
     $("#filter-media").addEventListener("change", (e) => { prefs.media = e.target.value; savePrefs(); renderBooks(); });
+    $("#filter-fav").addEventListener("click", () => { prefs.favorites = !prefs.favorites; savePrefs(); syncMenu(); render(); });
     $("#filter-unmatched").addEventListener("change", (e) => { prefs.unmatched = e.target.checked; savePrefs(); render(); });
     const resetFilters = () => {
-      Object.assign(prefs, { status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false, media: "" });
+      Object.assign(prefs, { status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false, media: "", favorites: false });
       query = ""; $("#search").value = "";
       savePrefs(); render();
     };

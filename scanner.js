@@ -146,6 +146,9 @@
     const small = /^(a|an|the|of|and|or|in|on|to|for|with|at|by|from|but|nor)$/i;
     return s.toLowerCase().replace(/[\p{L}\d'’]+/gu, (w, i) => (i > 0 && small.test(w) ? w : w[0].toUpperCase() + w.slice(1)));
   }
+  // Words that put a number in a series: "Book 3", "Vol. 2", "Том 1", "Книга 2".
+  const SERIES_WORD = "(?:#|№|book|bk|vol|volume|part|no|том|т|книга|кн|часть|ч)";
+  const EDITION_WORDS = /\b(edition|anniversary|unabridged|abridged|illustrated|annotated|reprint|revised|издание|переиздание)\b/i;
   // "(Аудиокнига)", "[Unabridged]", "(128 kbps)"… in audiobook file and folder names.
   const AUDIO_NOISE = /\s*[([]\s*(?:аудиокнига|аудиоспектакль|audio ?book|unabridged|abridged|mp3|m4b|\d{2,3}\s*kbps)\s*[)\]]\s*/gi;
   const READ_BY = /\s*[([]\s*(?:read by|narrated by|narrator|читает|читают|чтец|исполнитель|исп\.)\s*:?\s*([^()[\]]{3,60})[)\]]\s*/i;
@@ -179,14 +182,23 @@
     const yearMatch = /[([]\s*((?:1[5-9]|20)\d{2})\s*[)\]]/.exec(name) || /(?:^|\s)((?:1[5-9]|20)\d{2})\s*$/.exec(name);
     if (yearMatch && name.replace(yearMatch[0], "").trim()) { year = Number(yearMatch[1]); name = name.replace(yearMatch[0], " "); }
 
+    // Series in brackets anywhere: "Pratchett - [Discworld 08] - Guards! Guards!", "[Дозоры-1]".
+    let series = "", seriesIndex = null;
+    const bracket = new RegExp(`\\[\\s*([^\\[\\]]*?\\p{L}[^\\[\\]]*?)[\\s,_-]+(?:${SERIES_WORD}\\.?\\s*)?(\\d{1,3}(?:\\.\\d)?)\\s*\\]`, "iu").exec(name);
+    if (bracket && !/^(retail|ebook|epub|pdf|mobi|scan|ocr|v)$/i.test(bracket[1].trim())) {
+      series = bracket[1].trim(); seriesIndex = Number(bracket[2]); name = name.replace(bracket[0], " ");
+    }
+
     name = name
       .replace(/\[[^\]]*\]|\{[^}]*\}/g, " ") // [retail], {calibre}
       .replace(/\((?:z-?lib(?:rary)?(?:\.\w+)?|libgen[^)]*|epub|pdf|mobi|retail|ebook|scan|ocr|v\d[^)]*|\d+(?:st|nd|rd|th) ed(?:ition)?[^)]*)\)/gi, " ")
       .replace(/\s+/g, " ")
+      .replace(/\s[-–—](?:\s+[-–—])+\s/g, " - ") // "Author - - Title" after removing "[…]"
       .trim()
       .replace(/^[-–—,:;\s]+|[-–—,:;\s]+$/g, "");
 
     let title = name, author = "";
+    let titleSegs = null;
     const byMatch = /^(.+?)\s+by\s+(.+)$/i.exec(name);
     const segs = name.split(/\s+[-–—]\s+|\s*--\s*/).map((s) => s.trim()).filter(Boolean);
     if (byMatch && looksLikePerson(byMatch[2])) {
@@ -194,12 +206,30 @@
     } else if (segs.length >= 2) {
       const first = segs[0], last = segs[segs.length - 1];
       if (personScore(last) > personScore(first)) {
-        author = last; title = segs.slice(0, -1).join(": ");
+        author = last; titleSegs = segs.slice(0, -1);
       } else if (personScore(first) > 0) {
-        author = first; title = segs.slice(1).join(": ");
+        author = first; titleSegs = segs.slice(1);
       } else {
-        title = segs.join(": ");
+        titleSegs = segs;
       }
+      // "Discworld 08 - Guards! Guards!", "Mistborn, Book 1 - The Final Empire", "08 - Guards! Guards!"
+      if (titleSegs.length >= 2 && !EDITION_WORDS.test(titleSegs.slice(1).join(" "))) {
+        const lead = new RegExp(`^(.*?\\p{L}.*?)[\\s,]+(?:${SERIES_WORD}\\.?\\s*)?#?(\\d{1,2}(?:\\.\\d)?)$`, "iu").exec(titleSegs[0]);
+        const bare = /^#?(\d{1,3})$/.exec(titleSegs[0]);
+        if (lead && !series && !isGenreName(lead[1])) { series = lead[1].trim(); seriesIndex = Number(lead[2]); titleSegs = titleSegs.slice(1); }
+        else if (bare) { seriesIndex = Number(bare[1]); titleSegs = titleSegs.slice(1); }
+      }
+      title = titleSegs.join(": ");
+    }
+    // "Дозоры 1. Ночной дозор": series and number, then the title.
+    const dotted = /^(\p{L}[^.:]{1,60}?)\s+(\d{1,2})\.\s+(\p{L}.{1,200})$/u.exec(title);
+    if (dotted && !series && author && !/^(глава|chapter|часть|part|том|книга|book|vol|урок|lesson)$/i.test(dotted[1])) {
+      series = dotted[1].trim(); seriesIndex = Number(dotted[2]); title = dotted[3].trim();
+    }
+    // "Guards! Guards! (Discworld #8)", "The Way of Kings (The Stormlight Archive, Book 1)"
+    if (!series) {
+      const sp = L.splitSeries(title);
+      if (sp.series) { title = sp.title; series = sp.series; seriesIndex = sp.index; }
     }
     // "Title (Author)" — common in some libraries.
     const paren = /^(.+?)\s*\(([^()]+)\)\s*$/.exec(title);
@@ -215,6 +245,13 @@
       if (!authorHint && !g.genre && !generic && !/^(cd|disc|disk|диск|часть|part)\s*\d/i.test(label) && looksLikePerson(label)) authorHint = label;
     }
     if (!author && authorHint) author = authorHint;
+    // "Discworld/08 - Guards! Guards!": numbered files in a folder named after the series.
+    if (!series && seriesIndex != null && dirs.length) {
+      const d = dirs[dirs.length - 1].replace(/_+/g, " ").trim();
+      const g = classifyGenre([d]);
+      const generic = d.split(/\s+/).some((w) => FOLDER_WORDS.test(w));
+      if (/\p{L}/u.test(d) && !g.genre && !generic && !DISC_DIR.test(d) && !looksLikePerson(d) && d !== authorHint) series = d.replace(/^\d+\s*[-.]\s*/, "");
+    }
     // Trailing series index ("Dune 2"), but not a volume number ("Book 2", "Том 1").
     title = title.replace(/(?<!(?:^|\s)(?:book|vol|volume|part|том|книга|часть|кн|т)\.?)\s+(?:#\d+|\d{1,2})$/i, "").trim();
     return {
@@ -224,6 +261,8 @@
       isbn,
       genreHint,
       narrator,
+      series: series ? smartTitleCase(series) : "",
+      seriesIndex: series ? seriesIndex : null,
       format: folder ? "" : extOf(file),
       folder: dirs.join("/"),
     };
@@ -299,6 +338,15 @@
       .trim();
   }
 
+  /** The first valid ISBN printed in a text (a copyright page): "ISBN 978-5-17-090456-6", "eISBN: 0-306-40615-2". */
+  function findIsbnInText(text) {
+    const re = /\b(?:e-?)?isbn(?:-?1[03])?[^\dA-Za-z\n]{0,12}((?:97[89][\s‐-]?)?\d[\d\s‐-]{7,15}[\dXx])(?![\d])/gi;
+    for (const m of String(text || "").matchAll(re)) {
+      const v = L.normalizeIsbn(m[1].replace(/[\s‐]/g, ""));
+      if (L.isValidIsbn(v)) return v;
+    }
+    return "";
+  }
   const JUNK_VALUE = /^(unknown|untitled|none|n\/a|anonymous|author|title|book|document\d*|microsoft word.*|.*\.(docx?|rtf|txt|indd|qxd|pdf|epub|tex|dvi)|calibre.*|adobe.*|\(?null\)?)$/i;
   // Placeholder titles/authors that PDF tools write in other languages ("Unknown title", "Untitled"…).
   const JUNK_PLACEHOLDER = /^(неизвестн\S*|без названия|безымянн\S*|sans titre|titre inconnu|inconnu|sin t[ií]tulo|desconocido|unbenannt|unbekannt|senza titolo|sconosciuto|sem t[ií]tulo|desconhecido|bez tytułu|nieznany|naamloos|onbekend|無題|未命名|无标题|제목 없음)(\s+\S+)?$/iu;
@@ -310,16 +358,42 @@
     return bad > s.length * 0.05 ? "" : s;
   }
 
+  /** A description from a book file: escaped or raw HTML → plain text; placeholder text dropped. */
+  function describe(raw) {
+    let s = String(raw || "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+    if (/&lt;/i.test(s) && !/<[a-z]/i.test(s)) s = s.replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&amp;/gi, "&");
+    const text = L.repairMojibake(L.cleanDescription(s));
+    return text.length >= 20 && /\p{L}{3}/u.test(text) && !/^(no description|описание отсутствует|unknown)/i.test(text) ? text : "";
+  }
   /** Parse the <metadata> block of an EPUB package (.opf) document. */
   function parseOpf(xml) {
     const block = (/<(?:\w+:)?metadata\b[\s\S]*?<\/(?:\w+:)?metadata>/i.exec(xml) || [xml])[0];
     const all = (tag) =>
       Array.from(block.matchAll(new RegExp(`<dc:${tag}\\b([^>]*)>([\\s\\S]*?)</dc:${tag}>`, "gi"))).map((m) => ({ attrs: m[1], text: decodeXml(m[2]) }));
+    // <meta> elements: EPUB 2 name/content pairs (Calibre's series) and EPUB 3 refinements.
+    const metas = Array.from(block.matchAll(/<(?:\w+:)?meta\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?meta>)/gi))
+      .map((m) => ({ a: attrsOf("<meta " + m[1] + ">"), text: decodeXml(m[2] || "") }));
+    const named = (n) => { const m = metas.find((x) => (x.a.name || "").toLowerCase() === n); return m ? m.a.content || "" : ""; };
+    const refine = (id, prop) => { const m = id && metas.find((x) => x.a.refines === "#" + id && (x.a.property || "").toLowerCase() === prop); return m ? m.text : ""; };
+    const idOf = (attrs) => (/\bid\s*=\s*["']([^"']+)["']/i.exec(attrs) || [])[1] || "";
+    // EPUB 3 marks illustrators, translators… with a refining role; EPUB 2 with opf:role.
     const authors = all("creator")
       .filter((c) => !/role\s*=\s*["'](?!aut)/i.test(c.attrs))
+      .filter((c) => { const r = refine(idOf(c.attrs), "role"); return !r || /^aut/i.test(r); })
       .map((c) => cleanValue(c.text))
       .filter(Boolean)
       .map(flipName);
+    // The main title when an EPUB 3 book lists a subtitle or collection title too.
+    const titles = all("title");
+    const mainTitle = titles.find((t) => refine(idOf(t.attrs), "title-type") === "main") ||
+      titles.find((t) => !/^(subtitle|collection|edition|short)$/i.test(refine(idOf(t.attrs), "title-type"))) || titles[0] || {};
+    // Series: Calibre's <meta name="calibre:series">, or EPUB 3 belongs-to-collection.
+    let series = cleanValue(named("calibre:series")), seriesIndex = series ? Number(named("calibre:series_index")) || null : null;
+    if (!series) {
+      const coll = metas.find((x) => (x.a.property || "").toLowerCase() === "belongs-to-collection" &&
+        !/^set$/i.test(refine(x.a.id, "collection-type")) && cleanValue(x.text));
+      if (coll) { series = cleanValue(coll.text); seriesIndex = Number(refine(coll.a.id, "group-position")) || null; }
+    }
     let isbn = "";
     for (const id of all("identifier")) {
       const looksIsbn = /isbn/i.test(id.attrs) || /^(urn:isbn:|isbn:?\s*)?[\d\s-]+[\dXx]$/i.test(id.text);
@@ -327,14 +401,18 @@
     }
     const date = (all("date")[0] || {}).text || "";
     const year = /\b(1[5-9]|20)\d{2}\b/.exec(date);
+    const rawDesc = (new RegExp("<dc:description\\b[^>]*>([\\s\\S]*?)</dc:description>", "i").exec(block) || [])[1] || "";
     return {
-      title: cleanValue((all("title")[0] || {}).text),
+      title: cleanValue(mainTitle.text),
       author: Array.from(new Set(authors)).join(", "),
       isbn,
       year: year ? Number(year[0]) : null,
       publisher: cleanValue((all("publisher")[0] || {}).text),
       subjects: all("subject").map((s) => s.text).filter(Boolean),
-      language: (all("language")[0] || {}).text || "",
+      language: L.normalizeLanguage((all("language")[0] || {}).text),
+      series,
+      seriesIndex,
+      description: describe(rawDesc),
     };
   }
 
@@ -458,6 +536,18 @@
   async function readEpubMetadata(blob, { withCover = false } = {}) {
     const pkg = await readEpubPackage(blob);
     const meta = { ...pkg.meta };
+    // No ISBN in the package: look on the copyright page (near the start or the end of the book).
+    if (!meta.isbn && pkg.spine.length) {
+      const docs = Array.from(new Set([...pkg.spine.slice(0, 5), ...pkg.spine.slice(-3)]));
+      for (const item of docs) {
+        const e = pkg.find(item.path);
+        if (!e || e.size > 512 * 1024) continue;
+        try {
+          const isbn = findIsbnInText(decodeMarkup(await pkg.read(item.path)).replace(/<[^>]+>/g, " "));
+          if (isbn) { meta.isbn = isbn; break; }
+        } catch { /* damaged entry */ }
+      }
+    }
     if (withCover && pkg.coverPath && pkg.find(pkg.coverPath).size <= MAX_COVER_BYTES) {
       try {
         const bytes = await pkg.read(pkg.coverPath);
@@ -469,6 +559,7 @@
   }
 
   // ---------- MOBI / AZW / AZW3 (Kindle) ----------
+  const MOBI_LANGS = { 0x09: "en", 0x19: "ru", 0x22: "uk", 0x23: "be", 0x07: "de", 0x0c: "fr", 0x0a: "es", 0x10: "it", 0x16: "pt", 0x13: "nl", 0x15: "pl", 0x05: "cs", 0x11: "ja", 0x04: "zh", 0x12: "ko", 0x1f: "tr", 0x1d: "sv", 0x14: "no", 0x06: "da", 0x0b: "fi", 0x08: "el", 0x0e: "hu", 0x18: "ro", 0x02: "bg", 0x0d: "he", 0x01: "ar" };
   /** Title, author, ISBN and cover from a Mobipocket/KF8 file's headers (readable even when the text is DRM-protected). */
   async function readMobiMetadata(blob, { withCover = false } = {}) {
     const head = new DataView(await blob.slice(0, 78).arrayBuffer());
@@ -481,7 +572,7 @@
     offsets.push(blob.size);
     const pdbName = L.decodeLegacy(new Uint8Array(head.buffer, 0, 32)).replace(/\0.*$/s, "").replace(/_/g, " ");
     const rec0 = new DataView(await blob.slice(offsets[0], Math.min(offsets[1], offsets[0] + 256 * 1024)).arrayBuffer());
-    const meta = { title: "", author: "", isbn: "", year: null, publisher: "", subjects: [] };
+    const meta = { title: "", author: "", isbn: "", year: null, publisher: "", subjects: [], description: "", language: "" };
     if (rec0.byteLength < 24 || String.fromCharCode(rec0.getUint8(16), rec0.getUint8(17), rec0.getUint8(18), rec0.getUint8(19)) !== "MOBI") {
       meta.title = cleanValue(pdbName);
       return meta;
@@ -512,6 +603,8 @@
         else if (type === 105) meta.subjects.push(text());
         else if (type === 106) { const y = /\b(1[5-9]|20)\d{2}\b/.exec(text()); if (y) meta.year = Number(y[0]); }
         else if (type === 503) title = text() || title;
+        else if (type === 103) meta.description = describe(text());
+        else if (type === 524) meta.language = L.normalizeLanguage(text());
         else if (type === 201 && data.length >= 4) coverOffset = new DataView(data.buffer, data.byteOffset, 4).getUint32(0);
         else if (type === 202 && data.length >= 4) thumbOffset = new DataView(data.buffer, data.byteOffset, 4).getUint32(0);
         p += len;
@@ -519,6 +612,8 @@
     }
     meta.title = cleanValue(title) || cleanValue(pdbName);
     meta.author = Array.from(new Set(authors.map(cleanValue).filter(Boolean).map(flipName))).join(", ");
+    // The header's Windows language ID when there's no language record.
+    if (!meta.language && rec0.byteLength >= 96) meta.language = MOBI_LANGS[rec0.getUint32(92) & 0xff] || "";
     if (withCover && firstImage !== 0xffffffff) {
       for (const off of [coverOffset, thumbOffset]) {
         if (off < 0 || off === 0xffffffff) continue;
@@ -556,6 +651,10 @@
     const genres = Array.from(titleInfo.matchAll(/<genre\b[^>]*>([\s\S]*?)<\/genre>/gi)).map((m) => decodeXml(m[1]).toLowerCase());
     const isbn = L.normalizeIsbn(pick(publish, "isbn"));
     const year = /\b(1[5-9]|20)\d{2}\b/.exec(pick(titleInfo, "date") || pick(publish, "year"));
+    // <sequence name="Дозоры" number="1"/> in the book's description (or the edition's).
+    const seq = /<sequence\b[^>]*>/i.exec(titleInfo) || /<sequence\b[^>]*>/i.exec(publish);
+    const seqAttrs = seq ? attrsOf(seq[0]) : {};
+    const annotation = (/<annotation\b[^>]*>([\s\S]*?)<\/annotation>/i.exec(titleInfo) || [])[1] || "";
     const meta = {
       title: cleanValue(pick(titleInfo, "book-title")),
       author: authors.map(cleanValue).filter(Boolean).join(", "),
@@ -563,6 +662,10 @@
       year: year ? Number(year[0]) : null,
       publisher: cleanValue(pick(publish, "publisher")),
       subjects: genres.map((g) => (FB2_GENRES.find(([re]) => re.test(g)) || [null, g.replace(/_/g, " ")])[1]),
+      series: cleanValue(seqAttrs.name),
+      seriesIndex: cleanValue(seqAttrs.name) && Number(seqAttrs.number) > 0 ? Number(seqAttrs.number) : null,
+      language: L.normalizeLanguage(pick(titleInfo, "lang")),
+      description: describe(annotation),
     };
     if (withCover) {
       const coverpage = (/<coverpage>([\s\S]*?)<\/coverpage>/i.exec(titleInfo) || [])[1] || "";
@@ -603,8 +706,11 @@
     if (info && info.size < 1024 * 1024) {
       const xml = decodeMarkup(await readZipEntry(blob, info));
       const pick = (tag) => decodeXml((new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "i").exec(xml) || [])[1] || "");
-      const series = pick("Series"), number = pick("Number"), title = pick("Title");
-      meta.title = cleanValue(series ? `${series}${number ? " #" + number : ""}${title ? ": " + title : ""}` : title);
+      const series = cleanValue(pick("Series")), number = pick("Number"), title = cleanValue(pick("Title"));
+      meta.title = title || (series ? `${series}${number ? " #" + number : ""}` : "");
+      if (series) { meta.series = series; meta.seriesIndex = Number(number) || null; }
+      meta.description = describe(pick("Summary"));
+      meta.language = L.normalizeLanguage(pick("LanguageISO"));
       meta.author = cleanValue(pick("Writer"));
       meta.publisher = cleanValue(pick("Publisher"));
       const y = /\d{4}/.exec(pick("Year"));
@@ -680,7 +786,21 @@
     };
     const title = cleanValue(xmp("title")) || cleanValue(pdfInfoValue(latin, "Title"));
     const author = cleanValue(xmp("creator")) || cleanValue(pdfInfoValue(latin, "Author"));
-    return { title, author: author.split(/\s*;\s*/).map(flipName).join(", ") };
+    const subject = cleanValue(xmp("description")) || cleanValue(pdfInfoValue(latin, "Subject"));
+    const keywords = pdfInfoValue(latin, "Keywords") || (/<pdf:Keywords>([\s\S]*?)<\/pdf:Keywords>/i.exec(utf8) || [])[1] || "";
+    // Publishers put the ISBN in XMP (prism:isbn, pdfx:ISBN…) or the Info dictionary.
+    const isbnTag = /<[\w]+:isbn[^>]*>\s*([^<]{10,20})</i.exec(utf8) || /\/ISBN\s*\(([^)]{10,20})\)/i.exec(latin);
+    const isbn = isbnTag && L.isValidIsbn(isbnTag[1]) ? L.normalizeIsbn(isbnTag[1]) : findIsbnInText(subject + " " + keywords);
+    const lang = /\/Lang\s*\(([A-Za-z-]{2,12})\)/.exec(latin) || /<dc:language>[\s\S]*?<rdf:li[^>]*>([^<]+)</i.exec(utf8);
+    return {
+      title,
+      author: author.split(/\s*;\s*/).map(flipName).join(", "),
+      isbn,
+      // A one-line "Subject" is usually a summary; a long one can be the book's description.
+      description: subject && subject !== title && subject.length >= 40 ? describe(subject) : "",
+      subjects: decodeXml(keywords).split(/\s*[,;]\s*/).filter((k) => k.length > 2 && k.length < 60).slice(0, 20),
+      language: lang ? L.normalizeLanguage(lang[1]) : "",
+    };
   }
 
   /** Formats whose title/author we can read from inside the file. */
@@ -713,8 +833,16 @@
         if (embedded.isbn) meta.isbn = embedded.isbn;
         if (embedded.year) meta.year = embedded.year;
         if (embedded.publisher) meta.publisher = embedded.publisher;
-        if (embedded.subjects) meta.subjects = embedded.subjects;
+        if (embedded.subjects && embedded.subjects.length) meta.subjects = embedded.subjects;
         if (embedded.cover) meta.cover = embedded.cover;
+        if (embedded.series) { meta.series = embedded.series; meta.seriesIndex = embedded.seriesIndex ?? null; }
+        if (embedded.language) meta.language = embedded.language;
+        if (embedded.description) meta.description = embedded.description;
+        // A title with its series still in it: "Guards! Guards! (Discworld #8)".
+        if (!meta.series && meta.title) {
+          const sp = L.splitSeries(meta.title);
+          if (sp.series) Object.assign(meta, { title: sp.title, series: sp.series, seriesIndex: sp.index });
+        }
       }
     } catch { /* unreadable / DRM / unusual file: keep the file-name guess */ }
     return meta;
@@ -843,6 +971,14 @@
       ? near.find((p) => [stemOf(first.relPath), title].some((n) => normText(n) === normText(stemOf(p)))) || ""
       : near.find((p) => COVER_IMAGE.test(stemOf(p))) || near[0] || "";
     const formats = tracks.map((f) => extOf(f.relPath));
+    // Series: tags first, then "Title (Series #3)" in the album, then the file or folder name.
+    let series = pick("series"), seriesIndex = series ? tracks.map((f) => f.tags.seriesIndex).find((n) => n != null) ?? null : null;
+    if (!series) {
+      const sp = L.splitSeries(title);
+      if (sp.series) { title = sp.title; series = sp.series; seriesIndex = sp.index; }
+      else if (fromName.series) { series = fromName.series; seriesIndex = fromName.seriesIndex; }
+    }
+    const description = tracks.map((f) => f.tags.description || "").reduce((a, b) => (b.length > a.length ? b : a), "");
     return {
       paths: tracks.map((f) => f.relPath),
       title: smartTitleCase(L.repairMojibake(title)),
@@ -860,6 +996,10 @@
       size: tracks.reduce((n, f) => n + (f.size || 0), 0),
       image,
       fromTags,
+      series: series ? L.repairMojibake(series) : "",
+      seriesIndex: series ? seriesIndex : null,
+      language: pick("language"),
+      description,
     };
   }
   /** Title, author, narrator, length, chapters and cover of one audio file (single-file view). */
@@ -876,6 +1016,10 @@
         subjects: book.subjects,
         duration: book.duration,
         chapters: book.chapters,
+        series: book.series,
+        seriesIndex: book.seriesIndex,
+        language: book.language,
+        description: book.description,
         audio: tags,
         fromFile: book.fromTags,
         cover: tags.cover || null,
@@ -972,6 +1116,8 @@
       pages: v.pageCount || null,
       publisher: v.publisher || "",
       subjects: v.categories || [],
+      description: L.cleanDescription(v.description || ""),
+      language: L.normalizeLanguage(v.language || ""),
       source: "googlebooks",
     };
   }
@@ -1055,6 +1201,7 @@
           try {
             const alt = pickBest({ title: best.title, author: best.author }, await attempts[attempts.length - 1]());
             if (alt && alt.cover) best.cover = alt.cover;
+            if (alt && !best.description) { best.description = alt.description; best.language = best.language || alt.language; }
           } catch { /* keep the match without a cover */ }
         }
         return best;
@@ -1065,6 +1212,7 @@
   }
 
   const api = {
+    findIsbnInText,
     EBOOK_EXTENSIONS, AUDIO_EXTENSIONS, SKIP_DIRS, extOf, isEbookFile, isAudioFile, isLibraryFile, isImageFile,
     planAudiobooks, bookDirOf, cleanAlbum, isCoverImageName, decodeMarkup, smartTitleCase, naturalCompare,
     classifyGenre, ALL_GENRES, isGenreName,

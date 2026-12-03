@@ -209,7 +209,20 @@
         coverBlob = await canvasToBlob(canvas);
         page.cleanup();
       }
-      return { title, author, pages: doc.numPages, cover: coverBlob };
+      // The ISBN printed on the title or copyright page (the first pages) or on the back cover.
+      let isbn = "";
+      const n = doc.numPages;
+      const scan = Array.from(new Set([1, 2, 3, 4, 5, 6, 7, 8, n - 1, n])).filter((p) => p >= 1 && p <= n);
+      for (const p of scan) {
+        try {
+          const page = await doc.getPage(p);
+          const content = await page.getTextContent();
+          page.cleanup();
+          isbn = S.findIsbnInText(content.items.map((i) => i.str + (i.hasEOL ? "\n" : " ")).join(""));
+          if (isbn) break;
+        } catch { /* unreadable page */ }
+      }
+      return { title, author, pages: doc.numPages, cover: coverBlob, isbn };
     } finally {
       destroyPdf(doc);
     }

@@ -289,3 +289,66 @@ test("formatDuration", () => {
   assert.equal(L.formatDuration(3723, { clock: true }), "1:02:03");
   assert.equal(L.formatDuration(83, { clock: true }), "1:23");
 });
+
+
+// ---------- Favorites, series, language, description ----------
+test("favorites: field, filter, stats, grouping, duplicates", () => {
+  const books = [
+    L.normalizeBook({ title: "Dune", author: "Frank Herbert", favorite: true }),
+    L.normalizeBook({ title: "Emma", author: "Jane Austen", favorite: "false" }),
+    L.normalizeBook({ title: "Dune", author: "Frank Herbert" }),
+  ];
+  assert.equal(books[0].favorite, true);
+  assert.equal(books[1].favorite, false);
+  assert.equal(L.filterBooks(books, { favorites: true }).length, 1);
+  assert.equal(L.stats(books).favorites, 1);
+  assert.deepEqual(L.groupBooks(books, "favorite").map((g) => g.label), ["♥ Favorites", "Other books"]);
+  assert.equal(L.mergeDuplicateInto(books[2], [books[0]]).favorite, true, "keeping a copy keeps it a favorite");
+});
+
+test("series: split from titles, sorted and grouped in reading order", () => {
+  assert.deepEqual(L.splitSeries("Guards! Guards! (Discworld #8)"), { title: "Guards! Guards!", series: "Discworld", index: 8 });
+  assert.deepEqual(L.splitSeries("The Way of Kings (The Stormlight Archive, Book 1)"), { title: "The Way of Kings", series: "The Stormlight Archive", index: 1 });
+  assert.deepEqual(L.splitSeries("Ночной дозор (Дозоры, книга 1)"), { title: "Ночной дозор", series: "Дозоры", index: 1 });
+  for (const t of ["The Hobbit (1937)", "Dune (Frank Herbert)", "Catch-22", "Book (Vol. 2)", "Star Wars (Episode 4)"]) assert.equal(L.splitSeries(t).series, "", t);
+  const books = [
+    L.normalizeBook({ title: "Men at Arms", series: "Discworld", seriesIndex: 15 }),
+    L.normalizeBook({ title: "Emma" }),
+    L.normalizeBook({ title: "Guards! Guards!", series: "Discworld", seriesIndex: "8" }),
+    L.normalizeBook({ title: "Edgedancer", series: "The Stormlight Archive", seriesIndex: "2,5" }),
+  ];
+  assert.equal(books[3].seriesIndex, 2.5);
+  assert.deepEqual(L.sortBooks(books, "series").map((b) => b.title), ["Guards! Guards!", "Men at Arms", "Edgedancer", "Emma"]);
+  const g = L.groupBooks(L.sortBooks(books, "title"), "series");
+  assert.deepEqual(g.map((x) => x.label), ["Discworld", "The Stormlight Archive", "Not in a series"]);
+  assert.deepEqual(g[0].books.map((b) => b.title), ["Guards! Guards!", "Men at Arms"]);
+  assert.equal(L.seriesLabel(books[0]), "Discworld #15");
+  assert.equal(L.filterBooks(books, { query: "discworld" }).length, 2);
+  assert.equal(L.normalizeBook({ title: "x", seriesIndex: 3 }).seriesIndex, null, "no number without a series");
+});
+
+test("language codes and names", () => {
+  assert.equal(L.normalizeLanguage("ru-RU"), "ru");
+  assert.equal(L.normalizeLanguage("rus"), "ru");
+  assert.equal(L.normalizeLanguage("Русский"), "ru");
+  assert.equal(L.normalizeLanguage("en, fr"), "en");
+  assert.equal(L.normalizeLanguage("und"), "");
+  assert.equal(L.normalizeLanguage("Klingon"), "");
+  assert.equal(L.languageName("ru"), "Russian");
+  assert.deepEqual(L.groupBooks([L.normalizeBook({ title: "a", language: "ru" }), L.normalizeBook({ title: "b" })], "language").map((g) => g.label), ["Russian", "Unknown language"]);
+});
+
+test("descriptions become plain text", () => {
+  assert.equal(L.cleanDescription("<p>A <b>great</b> book&nbsp;&amp; more.</p><ul><li>one</li><li>two</li></ul>"), "A great book & more.\n\n• one\n• two");
+  assert.equal(L.cleanDescription("  plain   text  "), "plain text");
+  assert.equal(L.cleanDescription(null), "");
+});
+
+test("CSV keeps series, favorites and language; Goodreads shelves and series titles are understood", () => {
+  const csv = L.toCSV([L.normalizeBook({ title: "Guards! Guards!", series: "Discworld", seriesIndex: 8, favorite: true, language: "en", description: "Line one\nLine two" })]);
+  const back = L.parseCSV(csv).map((r) => L.normalizeBook(r))[0];
+  assert.deepEqual([back.series, back.seriesIndex, back.favorite, back.language, back.description], ["Discworld", 8, true, "en", "Line one\nLine two"]);
+  const goodreads = "Title,Author,Bookshelves,Exclusive Shelf\n\"The Way of Kings (The Stormlight Archive, #1)\",Brandon Sanderson,\"favorites, fantasy\",read\n";
+  const row = L.normalizeBook(L.parseCSV(goodreads)[0]);
+  assert.deepEqual([row.title, row.series, row.seriesIndex, row.favorite, row.tags], ["The Way of Kings", "The Stormlight Archive", 1, true, ["fantasy"]]);
+});

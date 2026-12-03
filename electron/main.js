@@ -1,7 +1,7 @@
 // Electron main process: hosts the web app in a desktop window and gives it
 // read-only access to the book and audiobook folders the user chooses.
 "use strict";
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, protocol } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, protocol, clipboard } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const fss = require("node:fs");
@@ -224,6 +224,7 @@ function registerIpc() {
       openWith: pick(state.openWith, ["reader", "system"], "reader"),
       autoLookup: !!state.autoLookup,
       preferFileData: !!state.preferFileData,
+      favorites: !!state.favorites,
     };
     nativeTheme.themeSource = menuState.theme;
     buildMenu();
@@ -261,6 +262,37 @@ function createWindow() {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: "deny" };
   });
+  // Right-click menu for text, like in any Windows app: Cut / Copy / Paste in the fields of the
+  // Add/Edit window, search box and settings, and Copy for text selected anywhere (books included).
+  // The library's own book menu prevents this one (the page handles that right-click itself).
+  win.webContents.on("context-menu", (_e, params) => {
+    const f = params.editFlags || {};
+    const items = [];
+    if (params.isEditable) {
+      items.push(
+        { label: "Undo", role: "undo", enabled: !!f.canUndo },
+        { label: "Redo", role: "redo", enabled: !!f.canRedo },
+        { type: "separator" },
+        { label: "Cut", role: "cut", enabled: !!f.canCut },
+        { label: "Copy", role: "copy", enabled: !!f.canCopy },
+        { label: "Paste", role: "paste", enabled: !!f.canPaste },
+        { label: "Delete", role: "delete", enabled: !!f.canDelete },
+        { type: "separator" },
+        { label: "Select All", role: "selectAll", enabled: !!f.canSelectAll },
+      );
+    } else if (params.selectionText && params.selectionText.trim()) {
+      items.push({ label: "Copy", role: "copy" });
+    }
+    if (params.linkURL && /^https?:\/\//i.test(params.linkURL)) {
+      if (items.length) items.push({ type: "separator" });
+      items.push({ label: "Copy Link Address", click: () => clipboard.writeText(params.linkURL) });
+    }
+    if (params.mediaType === "image" && params.hasImageContents) {
+      if (items.length) items.push({ type: "separator" });
+      items.push({ label: "Copy Picture", click: () => win.webContents.copyImageAt(params.x, params.y) });
+    }
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.webContents.on("will-navigate", (e, url) => {
     if (!url.startsWith("file://")) e.preventDefault();
   });
@@ -270,9 +302,9 @@ function createWindow() {
 }
 
 // ---------- Menu bar ----------
-const GROUPS = [["none", "None"], ["genre", "Genre"], ["author", "Author"], ["folder", "Folder"], ["format", "File type"], ["status", "Status"], ["shelf", "Shelf"], ["decade", "Decade"]];
-const SORTS = [["added", "Recently added"], ["title", "Title"], ["author", "Author (last name)"], ["year", "Year (newest)"], ["rating", "Rating"], ["pages", "Pages"]];
-let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true };
+const GROUPS = [["none", "None"], ["genre", "Genre"], ["author", "Author"], ["folder", "Folder"], ["format", "File type"], ["status", "Status"], ["shelf", "Shelf"], ["decade", "Decade"], ["series", "Series"], ["language", "Language"], ["favorite", "Favorites"]];
+const SORTS = [["added", "Recently added"], ["title", "Title"], ["author", "Author (last name)"], ["year", "Year (newest)"], ["rating", "Rating"], ["pages", "Pages"], ["series", "Series (in order)"]];
+let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true, favorites: false };
 
 function send(cmd, value) {
   const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
@@ -329,6 +361,8 @@ function buildMenu() {
         { label: "Grid", type: "radio", checked: menuState.view === "grid", accelerator: "CmdOrCtrl+1", click: () => send("view", "grid") },
         { label: "List", type: "radio", checked: menuState.view === "list", accelerator: "CmdOrCtrl+2", click: () => send("view", "list") },
         { type: "separator" },
+        { label: "Favorites Only", type: "checkbox", checked: menuState.favorites, accelerator: "CmdOrCtrl+Shift+F", click: (item) => send("favorites", item.checked) },
+        { type: "separator" },
         { label: "Group By", submenu: radio(GROUPS, "group", "group") },
         { label: "Sort By", submenu: radio(SORTS, "sort", "sort") },
         { type: "separator" },
@@ -375,7 +409,7 @@ function buildMenu() {
           label: "Keyboard Shortcuts",
           click: () => dialog.showMessageBox({
             type: "info", title: "Keyboard shortcuts", message: "Keyboard shortcuts",
-            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nRight-click a book  Read, edit, remove cover, delete\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library\n\nAudiobook player:\nSpace  Play / pause\n← / →  Back 15 s / forward 30 s\nMedia keys on your keyboard work too",
+            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nCtrl+Shift+F  Favorites only\nRight-click a book  Read, favorite, edit, remove cover, delete\nRight-click a text box  Cut, copy, paste\nRight-click the picture in Edit book  Paste or copy a picture\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library\n\nAudiobook player:\nSpace  Play / pause\n← / →  Back 15 s / forward 30 s\nMedia keys on your keyboard work too",
           }),
         },
         { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog, read and listen to your books, ebook and audiobook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla)." }) },

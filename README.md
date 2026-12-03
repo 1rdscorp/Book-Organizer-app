@@ -76,9 +76,10 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 
 ### Ebook and audiobook folders from your computer
 - **Add folders**: click **📁 Add folders** (once per folder), or **drag one or more folders** onto the page. All subfolders are scanned for ebooks (EPUB, PDF, MOBI, AZW/AZW3, KFX, FB2, DjVu, CBZ/CBR, LIT, PDB) and audiobooks (MP3, M4B, M4A, AAC, OGG, Opus, FLAC, WAV, WMA). Hidden and system folders are skipped.
-- **Titles from the files**: the app reads the title, author and ISBN embedded in EPUB and PDF files. Otherwise it reads them from the file name, understanding common patterns like `Author - Title`, `Title - Author`, `Last, First - Title`, `Title by Author`, `Title (Author)`, `Title (1999)`, ISBN-only names, and junk such as `[retail]` or `(z-lib.org)`.
+- **Titles from the files**: the app reads the title, author, ISBN, series, description and language embedded in the book files (see *Details from the book itself* below). Otherwise it reads them from the file name, understanding common patterns like `Author - Title`, `Title - Author`, `Last, First - Title`, `Title by Author`, `Title (Author)`, `Title (1999)`, ISBN-only names, and junk such as `[retail]` or `(z-lib.org)`.
+- **Series from file and folder names**: `Pratchett - Discworld 08 - Guards! Guards!`, `[Discworld 08]`, `Guards! Guards! (Discworld #8)`, `The Wheel of Time, Book 3 - The Dragon Reborn`, `Дозоры 1. Ночной дозор`, and numbered files in a series folder (`Foundation/02 - Foundation and Empire`).
 - **Titles and covers from the internet**: each book is matched on [Open Library](https://openlibrary.org), with [Google Books](https://books.google.com) as a fallback. This fills in the proper title, author, cover picture, original publication year, ISBN, page count and genre. Books that can't be matched are flagged under **Folders → "N not found online — review"**. For any book, **🔎 Find title & cover online** in the edit dialog lets you pick the right edition from a list of matches with covers.
-- **Automatic sorting**: every book is assigned a genre (Fantasy, Science fiction, Mystery, History, Computers & programming, …), and the library is grouped by genre. Genre folders you already use (e.g. `Books/Fantasy/…`) take priority, and author-named folders help identify the author. Use **Group** to regroup by author, folder, file type, status, shelf or decade.
+- **Automatic sorting**: every book is assigned a genre (Fantasy, Science fiction, Mystery, History, Computers & programming, …), and the library is grouped by genre. Genre folders you already use (e.g. `Books/Fantasy/…`) take priority, and author-named folders help identify the author. Use **Group** to regroup by author, series, folder, file type, status, shelf, decade, language or favorites.
 - **⟳ Rescan all folders** (on the main screen, or *File → Rescan All Folders*, `F5`) looks for new books in every folder at once. A folder that can't be reached right now, such as a network drive that's offline, is skipped and named in the summary; the others are still scanned.
 - **Folders** live in **Settings → Folders** (*File → Manage Folders…* in the desktop app). **Show** a folder's books, **⟳ Rescan** it to pick up new files (already-imported files are skipped), or **Remove** its books from the library. Use the **Folder** filter in the sidebar to browse one folder. Files on disk are never moved, renamed or deleted here.
 - **Open file**: open a book's file straight from its edit dialog. In Chrome and Edge this keeps working after a reload, because the browser remembers folder access. In other browsers it works until the page is reloaded, after which you re-add the folder.
@@ -121,15 +122,17 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - Books are shown in an isolated frame where scripts can't run. Other formats (MOBI, AZW3, DjVu, CBR…) open in your default ebook app.
 - **Settings → Open books in** can switch to always using your default app instead.
 
-### Titles & covers from the book itself
-- The title, author, ISBN and **cover picture** are read from inside the file:
-  - **EPUB:** the cover declared in the book.
-  - **PDF:** the first page becomes the cover, and the title comes from the document info.
-  - **Kindle MOBI/AZW/AZW3:** the book's own header and cover. This works even for DRM-protected books.
-  - **FB2:** the cover page.
-  - **CBZ:** the first page and ComicInfo.
+### Details from the book itself
+- The title, author, ISBN, **series and number**, **description**, **language** and **cover picture** are read from inside the file:
+  - **EPUB:** the package details, including Calibre's series and EPUB 3 collections; illustrators and translators aren't mistaken for authors; the main title is chosen over subtitles. The cover declared in the book. When the package has no ISBN, the copyright page is checked.
+  - **PDF:** the first page becomes the cover; title, author, subject, keywords, language and ISBN come from the document info, and an ISBN printed on the first pages (the copyright page) or the back is found too.
+  - **Kindle MOBI/AZW/AZW3:** the book's own header, description, language and cover. This works even for DRM-protected books.
+  - **FB2:** the cover page, series (`<sequence>`), annotation and language.
+  - **CBZ:** the first page and ComicInfo (series, issue number, summary, language).
+  - **Audiobooks:** series tags (`SERIES`, iTunes movement, or a grouping like "Discworld, Book 8"), descriptions and language.
+- Online lookups fill in a description and language from Google Books when the file has none, and take series names out of titles like "Guards! Guards! (Discworld #8)".
 - With **Settings → Use the title and cover from the book file** (on by default), the file's own title and cover always win. The internet only fills in what's missing: year, genre, ISBN, and a cover for files without one.
-- **File → Read Titles & Covers from Book Files** re-reads every file. Use it for books that were imported before this feature existed.
+- **File → Read Titles & Covers from Book Files** re-reads every file. Use it for books imported by an older version: it fills in series, descriptions, languages and ISBNs that are still empty.
 - Cover thumbnails are stored locally (IndexedDB), not in your library file.
 
 ### Your own book pictures
@@ -141,12 +144,19 @@ A picture you upload always takes priority over covers from the book file or the
 
 Windows such as *Edit book*, *Settings*, *Duplicates* and *Sort with AI* close only with **✕**, **Cancel** or **Save**/**Done** (or `Esc`), not by clicking outside them, so a stray click doesn't throw away your changes.
 
+### Favorites
+- Click the **♡** on a book's cover (it shows when you point at the book), right-click a book → **Add to Favorites**, or tick **♥ In my Favorites** in *Edit book*.
+- **♥ Favorites** in the sidebar shows only your favorites (*View → Favorites Only*, `Ctrl+Shift+F`, in the desktop app). **Group → Favorites** puts them first.
+- Favorites travel with Cloud Sync, JSON and CSV exports. A Goodreads export's *favorites* shelf becomes Favorites.
+
 ### Right-click menu
 Right-click any book (or select it and press the Menu key / `Shift+F10`) for quick actions:
-- **📖 Read** / **🎧 Listen** / **Open file**, **⏮ Listen from the beginning** (audiobooks you've started), **✏️ Edit details…**, and **📂 Show in folder** (desktop app).
+- **📖 Read** / **🎧 Listen** / **Open file**, **♡ Add to / Remove from Favorites**, **⏮ Listen from the beginning** (audiobooks you've started), **✏️ Edit details…**, and **📂 Show in folder** (desktop app).
 - **🖼️ Remove cover picture**: the book shows its plain generated cover. The removed picture doesn't come back from online lookups or **Read Titles & Covers from Book Files**. Use **Restore cover picture** in the same menu, or set a cover URL in *Edit details*, to bring one back.
 - **🗑️ Delete from library**, with **Undo**. This doesn't touch the file.
 - **🗑️ Delete file (Recycle Bin)…** (desktop app): moves the book's file (all of an audiobook's files) to the Recycle Bin and removes it from the library.
+
+In the desktop app, right-clicking a text box (in *Add book* / *Edit book*, the search box, Settings…) gives **Cut, Copy, Paste, Delete, Select All, Undo and Redo**, and selected text anywhere (inside books too) can be copied. Right-click the **picture** in *Add book* / *Edit book* to **paste a picture** from the clipboard (or a copied picture link), upload, copy or remove it.
 
 ### Find duplicates
 **Edit → Find Duplicates…** (`Ctrl+D`), or **⋯ → Find duplicates…** in the browser, groups books that are probably the same.
@@ -167,14 +177,15 @@ Folders, theme (same as Windows / light / dark), title & cover source, online lo
 
 ### Catalog
 
-- **Catalog books** with title, author(s), ISBN, genre, year, pages, publisher, shelf/location, tags, a 1–5 star rating, notes and a cover image. Audiobooks also have a narrator and their length.
+- **Catalog books** with title, author(s), series and number, ISBN, genre, year, pages, publisher, language, shelf/location, tags, a 1–5 star rating, favorite, description, notes and a cover image. Audiobooks also have a narrator and their length.
 - **ISBN lookup**: type an ISBN and click *Look up* to fill in details from [Open Library](https://openlibrary.org). Covers are fetched automatically when an ISBN is set. Without a cover, the book gets a generated one.
 - **Reading status**: *To read*, *Reading* or *Read*, with counts per status.
 - **Search** across title, author, ISBN, tags, notes and more.
-- **Filter** by status, type (ebook / audiobook / physical), genre, shelf, tag and minimum rating. **Sort** by date added, title (ignoring "The/A/An"), author last name, year, rating or pages.
+- **Filter** by status, type (ebook / audiobook / physical), genre, shelf, tag and minimum rating. **Sort** by date added, title (ignoring "The/A/An"), author last name, year, rating, pages, or series (each series in reading order).
 - **Grid or list view**. The app remembers your view, sort and filters.
 - **Stats**: total books, authors, books read, pages read, average rating and top genres.
-- **Import / export** as JSON (full backup) or CSV. CSV import also accepts Goodreads library exports. Duplicates are merged by ISBN, or by title + author.
+- **Import / export** as JSON (full backup) or CSV. CSV import also accepts Goodreads library exports (series in titles like "(The Stormlight Archive, #1)" and the *favorites* shelf are understood). Duplicates are merged by ISBN, or by title + author.
+- **Search** also looks at series names and descriptions.
 - **Undo** after deleting, duplicate detection when adding, keyboard shortcuts (`/` to search, `n` to add a book), dark mode, and a mobile-friendly layout.
 
 ## Running

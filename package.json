@@ -1,7 +1,7 @@
 {
   "name": "book-organizer",
   "productName": "Book Organizer",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "Catalog, read and listen to your books, ebook and audiobook folders, with titles and covers from the files and the internet.",
   "author": "Book Organizer",

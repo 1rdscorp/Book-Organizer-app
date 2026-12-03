@@ -11,6 +11,7 @@
     "status", "rating", "shelf", "tags", "notes", "cover", "addedAt", "updatedAt", "id",
     "format", "filePath", "folderId", "fileSize", "lookup", "metaSource", "hideCover", "customCover", "coverStamp",
     "media", "narrator", "duration", "tracks", "chapters",
+    "favorite", "series", "seriesIndex", "language", "description",
   ];
   const LOOKUP_STATES = ["", "pending", "matched", "unmatched"];
   /** File types that are audiobooks (played in the built-in audio player when the system can decode them). */
@@ -259,6 +260,85 @@
     if (Number.isNaN(n)) return null;
     return Math.min(max, Math.max(min, n));
   }
+  /** A number that may have decimals (book 2.5 of a series), or null. */
+  function toNum(value, min, max) {
+    if (value === "" || value == null) return null;
+    const n = Number(String(value).replace(",", "."));
+    if (!Number.isFinite(n)) return null;
+    return Math.round(Math.min(max, Math.max(min, n)) * 100) / 100;
+  }
+
+  // ---------- Series, language, description ----------
+  // Book files name their language in many ways: "ru", "ru-RU", "rus", "Russian", "русский".
+  const LANG_ALIASES = {
+    eng: "en", english: "en", rus: "ru", russian: "ru", "русский": "ru", ukr: "uk", ukrainian: "uk", "українська": "uk", "украинский": "uk",
+    bel: "be", belarusian: "be", ger: "de", deu: "de", german: "de", deutsch: "de", fre: "fr", fra: "fr", french: "fr", "français": "fr",
+    spa: "es", spanish: "es", "español": "es", ita: "it", italian: "it", italiano: "it", por: "pt", portuguese: "pt", "português": "pt",
+    dut: "nl", nld: "nl", dutch: "nl", pol: "pl", polish: "pl", polski: "pl", cze: "cs", ces: "cs", czech: "cs", jpn: "ja", japanese: "ja",
+    chi: "zh", zho: "zh", chinese: "zh", kor: "ko", korean: "ko", heb: "he", hebrew: "he", ara: "ar", arabic: "ar", tur: "tr", turkish: "tr",
+    swe: "sv", swedish: "sv", nor: "no", nob: "no", norwegian: "no", dan: "da", danish: "da", fin: "fi", finnish: "fi", gre: "el", ell: "el",
+    greek: "el", hun: "hu", hungarian: "hu", rum: "ro", ron: "ro", romanian: "ro", bul: "bg", bulgarian: "bg", srp: "sr", serbian: "sr",
+    hrv: "hr", croatian: "hr", kaz: "kk", kazakh: "kk", lat: "la", latin: "la", lit: "lt", lav: "lv", est: "et", geo: "ka", kat: "ka",
+    arm: "hy", hye: "hy", heb2: "he", hin: "hi", hindi: "hi", und: "", mul: "", zxx: "",
+  };
+  /** "ru-RU" / "rus" / "Russian" → "ru"; "" when unknown. */
+  function normalizeLanguage(value) {
+    const first = String(value || "").trim().toLowerCase().split(/[,;/|]+|\s+and\s+/)[0].trim();
+    if (!first) return "";
+    if (first in LANG_ALIASES) return LANG_ALIASES[first];
+    const code = first.split(/[-_]/)[0];
+    if (code in LANG_ALIASES) return LANG_ALIASES[code];
+    if (!/^[a-z]{2,3}$/.test(code)) return "";
+    try { if (new Intl.DisplayNames(["en"], { type: "language" }).of(code) === code) return ""; } catch { /* no Intl: keep the code */ }
+    return code;
+  }
+  /** "ru" → "Russian" (in the given display language). */
+  function languageName(code, locale = "en") {
+    if (!code) return "";
+    try {
+      const name = new Intl.DisplayNames([locale], { type: "language" }).of(code);
+      if (name && name !== code) return name.charAt(0).toUpperCase() + name.slice(1);
+    } catch { /* unknown code or no Intl support */ }
+    return code.toUpperCase();
+  }
+  const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", mdash: "—", ndash: "–", hellip: "…", laquo: "«", raquo: "»", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", copy: "©" };
+  /** A book description as plain text: HTML from EPUB/Google Books becomes paragraphs. */
+  function cleanDescription(value) {
+    let s = String(value || "");
+    if (!s.trim()) return "";
+    if (/<[a-z!\/][^>]*>/i.test(s) || /&[a-z#0-9]+;/i.test(s)) {
+      s = s.replace(/<\s*(script|style)\b[\s\S]*?<\/\s*\1\s*>/gi, " ")
+        .replace(/<\s*br\s*\/?>/gi, "\n")
+        .replace(/<\s*\/\s*(li|tr)\s*>/gi, "\n")
+        .replace(/<\s*\/\s*(p|div|h[1-6]|blockquote|ul|ol|table)\s*>/gi, "\n\n")
+        .replace(/<\s*li\b[^>]*>/gi, "• ")
+        .replace(/<[^>]+>/g, "")
+        .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+          if (e[0] === "#") { const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ""; }
+          return ENTITIES[e.toLowerCase()] ?? m;
+        });
+    }
+    return s.replace(/\r\n?/g, "\n").replace(/[ \t\u00a0]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 10000);
+  }
+  // "(The Stormlight Archive, Book 1)", "(Discworld #8)", "[Дозоры 1]", "(Wheel of Time, Vol. 3)"
+  const SERIES_MARK = "(?:#|№|book|bk\\.?|vol\\.?|volume|part|no\\.?|number|книга|кн\\.?|том|т\\.|часть|ч\\.)";
+  const SERIES_TAIL = new RegExp(`\\s*[([]\\s*([^()[\\]]*?\\p{L}[^()[\\]]*?)(?:,\\s*|\\s+)${SERIES_MARK}\\s*(\\d{1,4}(?:[.,]\\d{1,2})?)\\s*[)\\]]\\s*$`, "iu");
+  const SERIES_TAIL_BARE = /\s*[([]\s*([^()[\]\d]*\p{L}[^()[\]\d]*?),?\s+(\d{1,3}(?:[.,]\d{1,2})?)\s*[)\]]\s*$/u;
+  /** Take a series off the end of a title: "Guards! Guards! (Discworld #8)" → { title, series: "Discworld", index: 8 }. */
+  function splitSeries(title) {
+    const t = String(title || "");
+    const m = SERIES_TAIL.exec(t) || SERIES_TAIL_BARE.exec(t);
+    if (!m) return { title: t, series: "", index: null };
+    const rest = t.slice(0, m.index).trim();
+    const series = m[1].replace(/[\s,:;-]+$/, "").trim();
+    if (!rest || !series || /^(book|bk|vol|volume|part|no|number|edition|ed|episode|chapter|season|issue|книга|том|часть|глава|выпуск)$/i.test(series.replace(/\.$/, ""))) return { title: t, series: "", index: null };
+    return { title: rest, series, index: Number(m[2].replace(",", ".")) };
+  }
+  /** "Discworld #8", or just "Discworld". */
+  function seriesLabel(b) {
+    if (!b || !b.series) return "";
+    return b.seriesIndex != null ? `${b.series} #${b.seriesIndex}` : b.series;
+  }
 
   /** Tracks of an audiobook made of several files: [{ path, title, duration (seconds) }]. */
   function normalizeTracks(list) {
@@ -306,6 +386,14 @@
       duration: audio ? toInt(b.duration, 0, 1e7) : null,
       tracks: audio ? normalizeTracks(b.tracks) : [],
       chapters: audio ? normalizeChapters(b.chapters) : [],
+      // In the user's Favorites.
+      favorite: b.favorite === true || /^(true|1|yes|y)$/i.test(String(b.favorite ?? "").trim()),
+      // A book's series ("Discworld") and its number in it (8, or 2.5 for a novella).
+      series: text(b.series).slice(0, 200),
+      seriesIndex: text(b.series) ? toNum(b.seriesIndex, 0, 100000) : null,
+      // Language code ("ru", "en"…) and the publisher's description, from the file or online.
+      language: normalizeLanguage(b.language),
+      description: cleanDescription(b.description),
       // Fields for books imported from folders on the user's computer.
       format,
       filePath: String(b.filePath || ""),
@@ -349,8 +437,9 @@
       if (o.media === "audio" && b.media !== "audio") return false;
       if (o.media === "ebook" && (!b.filePath || b.media === "audio")) return false;
       if (o.media === "physical" && b.filePath) return false;
+      if (o.favorites && !b.favorite) return false;
       if (!terms.length) return true;
-      const hay = searchFold([b.title, b.author, b.narrator, b.isbn, b.genre, b.publisher, b.shelf, b.notes, b.tags.join(" "), b.year, b.format, b.filePath].join(" "));
+      const hay = searchFold([b.title, b.author, b.narrator, b.series, b.isbn, b.genre, b.publisher, b.shelf, b.notes, b.tags.join(" "), b.year, b.format, b.filePath, b.description].join(" "));
       return terms.every((t) => hay.includes(t));
     });
   }
@@ -362,6 +451,9 @@
     year: (a, b) => (b.year ?? -Infinity) - (a.year ?? -Infinity) || SORTERS.title(a, b),
     rating: (a, b) => b.rating - a.rating || SORTERS.title(a, b),
     pages: (a, b) => (b.pages ?? -1) - (a.pages ?? -1) || SORTERS.title(a, b),
+    // Books of a series together and in order; books without a series after them.
+    series: (a, b) => (!a.series - !b.series) || titleSortKey(a.series).localeCompare(titleSortKey(b.series)) ||
+      (a.seriesIndex ?? Infinity) - (b.seriesIndex ?? Infinity) || SORTERS.title(a, b),
   };
 
   function sortBooks(books, key) {
@@ -380,12 +472,13 @@
 
   function stats(books) {
     const byStatus = { "to-read": 0, reading: 0, read: 0 };
-    let pagesRead = 0, ratedCount = 0, ratingSum = 0, audiobooks = 0, audioSeconds = 0;
+    let pagesRead = 0, ratedCount = 0, ratingSum = 0, audiobooks = 0, audioSeconds = 0, favorites = 0;
     const genres = {};
     for (const b of books) {
       byStatus[b.status] = (byStatus[b.status] || 0) + 1;
       if (b.status === "read" && b.pages && b.media !== "audio") pagesRead += b.pages;
       if (b.media === "audio") { audiobooks++; audioSeconds += b.duration || 0; }
+      if (b.favorite) favorites++;
       if (b.rating) { ratedCount++; ratingSum += b.rating; }
       if (b.genre) genres[b.genre] = (genres[b.genre] || 0) + 1;
     }
@@ -399,6 +492,7 @@
       topGenres,
       audiobooks,
       audioHours: Math.round(audioSeconds / 3600),
+      favorites,
     };
   }
 
@@ -411,6 +505,10 @@
     status: { key: (b) => STATUS_LABELS[b.status], order: ["Reading", "To read", "Read"] },
     shelf: { key: (b) => b.shelf, empty: "No shelf" },
     decade: { key: (b) => (b.year ? Math.floor(b.year / 10) * 10 + "s" : ""), empty: "Unknown year", sortKey: (k) => -parseInt(k, 10) },
+    // Each series in reading order.
+    series: { key: (b) => b.series, empty: "Not in a series", sortKey: (k) => titleSortKey(k), within: (a, b) => (a.seriesIndex ?? Infinity) - (b.seriesIndex ?? Infinity) },
+    language: { key: (b) => languageName(b.language), empty: "Unknown language" },
+    favorite: { key: (b) => (b.favorite ? "♥ Favorites" : "Other books"), order: ["♥ Favorites", "Other books"] },
   };
 
   /** Split an already-sorted list into labelled groups. Returns [{ label, books }]. */
@@ -427,7 +525,7 @@
     if (g.order) keys.sort((a, b) => g.order.indexOf(a) - g.order.indexOf(b));
     else if (g.sortKey) keys.sort((a, b) => { const x = g.sortKey(a), y = g.sortKey(b); return typeof x === "number" ? x - y : String(x).localeCompare(String(y)); });
     else keys.sort((a, b) => a.localeCompare(b));
-    const groups = keys.map((k) => ({ label: k, books: map.get(k) }));
+    const groups = keys.map((k) => ({ label: k, books: g.within ? map.get(k).slice().sort(g.within) : map.get(k) }));
     if (map.has("")) groups.push({ label: g.empty, books: map.get(""), empty: true });
     return groups;
   }
@@ -535,9 +633,11 @@
       if (STATUS_RANK[o.status] > STATUS_RANK[status]) status = o.status;
       for (const t of o.tags) if (!patch.tags.some((x) => x.toLowerCase() === t.toLowerCase())) patch.tags.push(t);
       if (o.notes && !notes.some((n) => n.includes(o.notes))) notes.push(o.notes);
-      for (const k of ["isbn", "genre", "year", "pages", "publisher", "shelf", "cover"]) {
+      for (const k of ["isbn", "genre", "year", "pages", "publisher", "shelf", "cover", "language", "description"]) {
         if (!keeper[k] && !patch[k] && o[k]) patch[k] = o[k];
       }
+      if (!keeper.series && !patch.series && o.series) Object.assign(patch, { series: o.series, seriesIndex: o.seriesIndex });
+      if (o.favorite) patch.favorite = true;
     }
     Object.assign(patch, { rating, status, notes: notes.join("\n\n") });
     return normalizeBook(patch, keeper);
@@ -608,7 +708,7 @@
   }
 
   // ---------- CSV ----------
-  const CSV_COLUMNS = ["title", "author", "isbn", "genre", "year", "pages", "publisher", "status", "rating", "shelf", "tags", "notes", "cover", "format", "filePath", "narrator", "addedAt"];
+  const CSV_COLUMNS = ["title", "author", "series", "seriesIndex", "isbn", "genre", "year", "pages", "publisher", "language", "status", "rating", "favorite", "shelf", "tags", "notes", "description", "cover", "format", "filePath", "narrator", "addedAt"];
 
   function csvEscape(value) {
     const s = value == null ? "" : String(value);
@@ -647,7 +747,7 @@
     if (!nonEmpty.length) return [];
     const header = nonEmpty[0].map((h) => h.trim().toLowerCase());
     // Accept a few common alternative headers (e.g. Goodreads exports).
-    const alias = { "my rating": "rating", "isbn13": "isbn", "year published": "year", "number of pages": "pages", "bookshelves": "tags", "exclusive shelf": "status", "my review": "notes", "date added": "addedAt" };
+    const alias = { "my rating": "rating", "isbn13": "isbn", "year published": "year", "number of pages": "pages", "bookshelves": "tags", "exclusive shelf": "status", "my review": "notes", "date added": "addedAt", "series index": "seriesIndex", "series number": "seriesIndex", "seriesindex": "seriesIndex" };
     const keys = header.map((h) => alias[h] || h);
     return nonEmpty.slice(1).map((r) => {
       const obj = {};
@@ -657,6 +757,16 @@
         obj[k] = (r[idx] || "").replace(/^="?|"$/g, "").trim();
       });
       if (obj.status === "currently-reading") obj.status = "reading";
+      // Goodreads: a "favorites" shelf, and series in the title: "The Way of Kings (The Stormlight Archive, #1)".
+      if (obj.tags) {
+        const shelves = parseTags(obj.tags);
+        const fav = shelves.filter((t) => /^(favou?rites?|избранное|любимые)$/i.test(t));
+        if (fav.length) { obj.favorite = "true"; obj.tags = shelves.filter((t) => !fav.includes(t)).join(", "); }
+      }
+      if (obj.title && !obj.series) {
+        const sp = splitSeries(obj.title);
+        if (sp.series) Object.assign(obj, { title: sp.title, series: sp.series, seriesIndex: String(sp.index) });
+      }
       return obj;
     }).filter((o) => o.title);
   }
@@ -708,6 +818,7 @@
     filterBooks, sortBooks, groupBooks, uniqueValues, stats, toCSV, parseCSV, mergeBooks, authorSortKey,
     findDuplicates, mergeDuplicateInto, duplicateTitleKey, toIsbn13, mergeLibraries, libraryFingerprint,
     AUDIO_FORMATS, decodeLegacy, decodeText, repairMojibake, cyrillicScore, scriptOf, searchFold, formatDuration,
+    normalizeLanguage, languageName, cleanDescription, splitSeries, seriesLabel,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BookLib = api;

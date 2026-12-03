@@ -176,7 +176,13 @@
           case "TLEN": set("lengthMs", Number(v[0]) || 0); break;
           case "TPUB": set("publisher", v[0]); break;
           case "TIT3": set("subtitle", v[0]); break;
+          case "TIT1": set("grouping", v[0]); break;
+          case "TLAN": set("language", v[0]); break;
         }
+      } else if (id === "MVNM" || id === "MVIN") {
+        // iTunes "movement" frames, used by audiobook taggers for the series and its number.
+        const v = id3Values(d);
+        if (v.length && !tags[id === "MVNM" ? "series" : "seriesIndex"]) tags[id === "MVNM" ? "series" : "seriesIndex"] = v[0];
       } else if (id === "TXXX" || id === "COMM") {
         const enc = d[0];
         const [descBytes, next] = id3Terminated(enc, d, id === "COMM" ? 4 : 1);
@@ -184,6 +190,9 @@
         const value = clean(id3Text(enc, d.subarray(next)));
         if (!value) continue;
         if (id === "TXXX" && /narrat|reader|read by|performer|чтец|читает|исполнит/i.test(desc)) tags.narrator = tags.narrator || value;
+        else if (id === "TXXX" && /^(series|series ?name|mvnm|серия|цикл)$/i.test(desc)) tags.series = tags.series || value;
+        else if (id === "TXXX" && /^(series[-_ ]?(part|index|number|position|no)|mvin|серия ?№|номер в серии)$/i.test(desc)) tags.seriesIndex = tags.seriesIndex || value;
+        else if (id === "TXXX" && /^language$/i.test(desc)) tags.language = tags.language || value;
         else if (id === "TXXX" && /^(comment|description)$/i.test(desc)) tags.comment = tags.comment || value;
         else if (id === "COMM" && !/^(itun|id3v1|musicmatch)/i.test(desc)) tags.comment = tags.comment || value;
       } else if (id === "APIC" && withCover) {
@@ -313,7 +322,7 @@
   const ILST_KEYS = {
     "©nam": "title", "©alb": "album", "©ART": "artist", aART: "albumArtist", "©wrt": "composer",
     "©day": "year", "©gen": "genre", "©nrt": "narrator", "©cmt": "comment", desc: "description",
-    "©pub": "publisher", "©grp": "grouping",
+    "©pub": "publisher", "©grp": "grouping", ldes: "longDescription", "©mvn": "series", "©lan": "language",
   };
   async function readMp4(blob, { withCover = false } = {}) {
     const read = windowReader(blob);
@@ -380,9 +389,15 @@
               if (value.length >= 4 && be16(value, 2)) tags[item.type === "trkn" ? "track" : "disc"] = String(be16(value, 2));
             } else if (item.type === "gnre") {
               if (value.length >= 2 && be16(value, 0)) tags.genreId = be16(value, 0) - 1;
+            } else if (item.type === "©mvi" && (kind === 21 || kind === 0) && value.length >= 1 && value.length <= 8) {
+              let n = 0;
+              for (const byte of value) n = n * 256 + byte;
+              if (n > 0) tags.seriesIndex = String(n);
             } else if (kind === 1 || kind === 2) {
               const text = clean(kind === 2 ? utf16be.decode(value) : L.decodeLegacy(value));
-              const key = item.type === "----" ? (/narrat|reader/i.test(name) ? "narrator" : "") : ILST_KEYS[item.type];
+              const key = item.type === "----"
+                ? (/narrat|reader/i.test(name) ? "narrator" : /^series$/i.test(name) ? "series" : /^series[-_ ]?(part|index|number)$/i.test(name) ? "seriesIndex" : /^language$/i.test(name) ? "language" : "")
+                : ILST_KEYS[item.type];
               if (key && text && !tags[key]) tags[key] = text;
             }
             break;
@@ -525,6 +540,8 @@
       albumArtist: one("ALBUMARTIST", "ALBUM ARTIST"), composer: one("COMPOSER"), narrator: one("NARRATOR", "READER", "PERFORMER"),
       year: one("DATE", "YEAR"), genre: one("GENRE"), track: one("TRACKNUMBER"), disc: one("DISCNUMBER"),
       comment: one("COMMENT", "DESCRIPTION"), publisher: one("PUBLISHER", "ORGANIZATION", "LABEL"),
+      series: one("SERIES", "MOVEMENTNAME"), seriesIndex: one("SERIESNUMBER", "SERIES-PART", "SERIESPART", "SERIES_INDEX", "MOVEMENT"),
+      grouping: one("GROUPING", "CONTENTGROUP"), language: one("LANGUAGE"), description: one("DESCRIPTION", "SUMMARY"),
     };
     const chapters = [];
     for (const key of Object.keys(c)) {
@@ -701,6 +718,23 @@
   // ---------- Public API ----------
   const NOT_A_GENRE = /^(audio ?books?|books? & spoken|spoken( word)?|speech|аудиокниг\S*|радиоспектакль|other|misc|unknown|\(\d+\))$/i;
   const ID3_GENRES = { 101: "Speech", 183: "Audiobook", 186: "Audiobook" };
+  /** Series from series tags, or a grouping like "Discworld, Book 8" / "Дозоры #1". */
+  function seriesOf(t) {
+    let series = clean(t.series), index = Number(String(t.seriesIndex || "").replace(",", ".").replace(/^\D+/, "")) || null;
+    if (!series && t.grouping) {
+      const g = /^(.*?\p{L}.*?)[\s,]*(?:#|№|book|vol\.?|volume|part|книга|кн\.?|том|часть)\s*(\d{1,4}(?:\.\d+)?)$/iu.exec(clean(t.grouping));
+      if (g) { series = g[1].replace(/[\s,:;-]+$/, ""); index = Number(g[2]); }
+    }
+    return { series, seriesIndex: series ? index : null };
+  }
+  /** The publisher's summary: a description tag, or a long comment that isn't just "Read by …". */
+  function descriptionOf(t) {
+    const keep = (v) => L.cleanDescription(L.repairMojibake(String(v || "").replace(/\0[\s\S]*$/, "").replace(/^\ufeff/, "")));
+    const d = keep(t.longDescription || t.description);
+    if (d.length >= 20) return d;
+    const c = keep(t.comment);
+    return c.length >= 60 && !/^(read by|narrated by|читает|чтец)\b/i.test(c) ? c : "";
+  }
   function firstNumber(s) { const m = /\d+/.exec(String(s || "")); return m ? Number(m[0]) : null; }
   function readByFrom(text) {
     const m = /(?:^|[\s(,;])(?:read by|narrated by|narrator:?|reader:?|читает|читают|чтец:?|исполнитель:?|исполняет)\s+([^,;()\n]{3,60})/i.exec(String(text || ""));
@@ -747,6 +781,9 @@
       composer: clean(t.composer), narrator: clean(t.narrator) || readByFrom(t.comment) || readByFrom(t.description),
       year: year ? Number(year[0]) : null, genre, track: firstNumber(t.track), disc: firstNumber(t.disc),
       comment: clean(t.comment || t.description).slice(0, 2000), publisher: clean(t.publisher),
+      ...seriesOf(t),
+      language: L.normalizeLanguage(t.language),
+      description: descriptionOf(t),
       duration, chapters, cover: withCover ? res.cover || null : null,
     };
   }
