@@ -28,6 +28,7 @@
           <button type="button" data-action="export-csv" role="menuitem">Export CSV</button>
           <button type="button" data-action="import" role="menuitem">Import JSON / CSV…</button>
           <button type="button" data-action="refresh-files" role="menuitem">Read titles &amp; covers from book files</button>
+          <button type="button" data-action="name-titles" role="menuitem">Titles from file names (books shown)…</button>
           <button type="button" data-action="duplicates" role="menuitem">Find duplicates…</button>
           <button type="button" data-action="ai-sort" role="menuitem" class="ai-only">✨ Sort with AI…</button>
           <button type="button" data-action="settings" role="menuitem">Settings…</button>
@@ -163,7 +164,8 @@
         </div>
 
         <div class="form-grid">
-          <label class="span-2"><span>Title <span class="req" aria-hidden="true">*</span></span>
+          <label class="span-2"><span class="label-row">Title <span class="req" aria-hidden="true">*</span>
+              <button type="button" id="btn-name-title" class="btn link label-action" title="Take the title and author from the book's file name" hidden>📄 Use the file name</button></span>
             <input name="title" required />
           </label>
           <label class="span-2">Author(s)
@@ -280,9 +282,15 @@
         </fieldset>
         <fieldset>
           <legend>Titles &amp; covers</legend>
+          <label>Book titles and authors come from
+            <select name="titleSource">
+              <option value="file">Inside the book file (the file name when the file has none)</option>
+              <option value="filename">The file name (or an audiobook's folder name)</option>
+            </select>
+          </label>
           <label class="check"><input type="checkbox" name="preferFileData" />
             <span><strong>Use the title and cover from the book file</strong><br />
-            <small>EPUB, PDF, Kindle (MOBI/AZW3), FB2 and CBZ files carry their own title and cover. Internet results only fill in what's missing.</small></span></label>
+            <small>EPUB, PDF, DjVu, Kindle (MOBI/AZW3), FB2 and CBZ files carry their own title and cover. Internet results only fill in what's missing. Titles you type, or take from file names, are always kept.</small></span></label>
           <label class="check"><input type="checkbox" name="autoLookup" />
             <span><strong>Look up missing details online</strong><br />
             <small>Year, genre, ISBN — and a cover when the file has none — from Open Library / Google Books. Only titles and authors are sent.</small></span></label>

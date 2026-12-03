@@ -23,12 +23,13 @@
   let syncCfg = { folder: "", libraryFile: "", downloadDir: "", computer: "" };
   const prefs = Object.assign(
     { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false, media: "", favorites: false,
-      autoLookup: true, preferFileData: true, openWith: "reader", theme: "system" },
+      autoLookup: true, preferFileData: true, titleSource: "file", openWith: "reader", theme: "system" },
     safeParse(storageGet(PREFS_KEY)) || {}
   );
   let query = "";
   let editingId = null;
   let appliedCandidate = false;
+  let titleFromNameUsed = false; // Edit book: "Use the file name" was clicked
   const sessionFiles = new Map(); // filePath -> File picked this session (for "Open file")
 
   // ---------- Storage ----------
@@ -114,6 +115,7 @@
       desktop.setMenuState({
         view: prefs.view, group: prefs.group, sort: prefs.sort, autoLookup: !!prefs.autoLookup,
         preferFileData: !!prefs.preferFileData, openWith: prefs.openWith, theme: prefs.theme, favorites: !!prefs.favorites,
+        titleSource: prefs.titleSource === "filename" ? "filename" : "file",
       });
     }
   }
@@ -376,6 +378,8 @@
     $("#candidates").hidden = true;
     $("#candidates").innerHTML = "";
     appliedCandidate = false;
+    titleFromNameUsed = false;
+    $("#btn-name-title").hidden = !(book && book.filePath);
     $("#file-row").hidden = !(book && book.filePath);
     if (book && book.filePath) {
       $("#file-format").textContent = (book.format || "file").toUpperCase();
@@ -461,6 +465,8 @@
       const idx = books.findIndex((b) => b.id === editingId);
       if (idx < 0) { dialog.close(); return; }
       if (!appliedCandidate && books[idx].lookup === "unmatched") data.lookup = ""; // reviewed by the user
+      // A title or author you typed (or took from the file name) stays as you set it.
+      if (data.title.trim() !== books[idx].title || data.author.trim() !== books[idx].author || titleFromNameUsed) data.keepTitle = true;
       books[idx] = L.normalizeBook(data, books[idx]);
       savedId = books[idx].id;
       toast(`Updated “${books[idx].title}”`);
@@ -681,6 +687,62 @@
     dialog.addEventListener("close", clearPendingCover);
   }
 
+  // ---------- Titles from file names ----------
+  /**
+   * Take books' titles (and authors, series, narrators when the name has them) from their file names —
+   * an audiobook in several files from its folder's name. These titles are then kept: online lookups
+   * and re-reading the book files leave them alone. `ask` confirms first (several books).
+   */
+  function titlesFromNames(ids, { ask = false } = {}) {
+    const changes = [];
+    for (const id of ids) {
+      const b = books.find((x) => x.id === id);
+      if (!b || !b.filePath) continue;
+      const n = S.titleFromName(bookPaths(b));
+      if (!n || !n.title) continue;
+      const patch = { title: n.title, keepTitle: true, metaSource: "filename" };
+      if (n.author) patch.author = n.author;
+      if (n.series && !b.series) Object.assign(patch, { series: n.series, seriesIndex: n.seriesIndex });
+      if (isAudio(b) && n.narrator && !b.narrator) patch.narrator = n.narrator;
+      if (patch.title === b.title && (patch.author || b.author) === b.author && !patch.series && b.keepTitle) continue;
+      changes.push({ b, patch });
+    }
+    if (!changes.length) {
+      toast(ids.length === 1 ? "The file name gives the same title it has now." : "The file names give the same titles the books have now.");
+      return;
+    }
+    if (ask) {
+      const sample = changes.slice(0, 6).map(({ b, patch }) => `•  ${b.title}  →  ${patch.title}${patch.author ? "  (" + patch.author + ")" : ""}`).join("\n");
+      const more = changes.length > 6 ? `\n… and ${changes.length - 6} more` : "";
+      if (!confirm(`Take the titles of ${changes.length} book${changes.length === 1 ? "" : "s"} from ${changes.length === 1 ? "its file name" : "their file names"}?\n\n${sample}${more}\n\nYou can undo this.`)) return;
+    }
+    const keys = ["title", "author", "series", "seriesIndex", "narrator", "keepTitle", "metaSource"];
+    const before = changes.map(({ b }) => Object.fromEntries([["id", b.id], ...keys.map((k) => [k, b[k]])]));
+    for (const { b, patch } of changes) {
+      const i = books.indexOf(b);
+      if (i >= 0) books[i] = L.normalizeBook(patch, b);
+    }
+    save();
+    render();
+    toast(changes.length === 1 ? `Title is now “${changes[0].patch.title}”` : `${changes.length} titles taken from file names`, {
+      label: "Undo",
+      run: () => {
+        for (const old of before) {
+          const i = books.findIndex((x) => x.id === old.id);
+          if (i >= 0) books[i] = L.normalizeBook(old, books[i]);
+        }
+        save();
+        render();
+      },
+    });
+  }
+  /** Bulk version: the books you're looking at now (search and filters apply). */
+  function titlesFromNamesShown() {
+    const shown = L.filterBooks(books, currentFilters()).filter((b) => b.filePath);
+    if (!shown.length) { toast("None of the books shown has a file."); return; }
+    titlesFromNames(shown.map((b) => b.id), { ask: true });
+  }
+
   function toggleFavorite(id, value) {
     const idx = books.findIndex((b) => b.id === id);
     if (idx < 0) return;
@@ -788,6 +850,7 @@
       hasFile && isAudio(book) && inApp && window.BookReader.getProgress(book.id) && { act: "restart", label: "⏮ Listen from the beginning" },
       { act: "edit", label: "✏️ Edit details…" },
       { act: "fav", label: book.favorite ? "♥ Remove from Favorites" : "♡ Add to Favorites" },
+      hasFile && { act: "name-title", label: "📄 Title from file name" },
       desktop && { act: "ai", label: "✨ Sort with AI…" },
       desktopLocation(book) && { act: "show", label: "📂 Show in folder" },
       localCopy(book) ? { act: "show-download", label: "✓ On this PC — show file" } : desktopLocation(book) && { act: "download", label: "⬇ Download to this PC" },
@@ -824,6 +887,7 @@
       case "restart": listen(book, { fromStart: true }); break;
       case "edit": openDialog(book); break;
       case "fav": toggleFavorite(book.id); break;
+      case "name-title": titlesFromNames([book.id]); break;
       case "show": {
         const loc = desktopLocation(book);
         if (loc) desktop.showInFolder(loc.root, loc.relPath).then((err) => err && toast(err));
@@ -1385,11 +1449,15 @@
           linked++;
           return;
         }
+        // Settings → "Book titles come from: the file name".
+        const byName = prefs.titleSource === "filename" ? S.titleFromName([filePath]) : null;
+        if (byName && byName.series) Object.assign(fromFile, { series: byName.series, seriesIndex: byName.seriesIndex });
         const book = L.normalizeBook({
           ...fileFields,
           ...fromFile,
-          title: meta.title || file.name.replace(/\.[^.]+$/, ""),
-          author: meta.author,
+          title: (byName && byName.title) || meta.title || file.name.replace(/\.[^.]+$/, ""),
+          author: byName ? byName.author || meta.author : meta.author,
+          keepTitle: !!(byName && byName.title),
           isbn: meta.isbn,
           year: meta.year,
           publisher: meta.publisher,
@@ -1397,7 +1465,7 @@
           genre: meta.genreHint || S.classifyGenre(meta.subjects).genre,
           status: "to-read",
           lookup: prefs.autoLookup ? "pending" : "",
-          metaSource: meta.fromFile ? "file" : "filename",
+          metaSource: byName && byName.title ? "filename" : meta.fromFile ? "file" : "filename",
         });
         books.push(book);
         newIds.push(book.id);
@@ -1506,7 +1574,10 @@
         continue;
       }
       const multi = paths.length > 1;
+      const byName = prefs.titleSource === "filename" && pb.nameTitle;
+      if (byName) Object.assign(pb, { title: pb.nameTitle, author: pb.nameAuthor || pb.author, fromTags: false });
       const book = L.normalizeBook({
+        keepTitle: !!byName,
         media: "audio",
         format: pb.format,
         filePath: paths[0],
@@ -1613,7 +1684,7 @@
     // Online titles can carry the series: "Guards! Guards! (Discworld #8)".
     const sp = L.splitSeries(m.title || "");
     if (sp.series) m = { ...m, title: sp.title, series: m.series || sp.series, seriesIndex: m.seriesIndex ?? sp.index };
-    const keepFile = (prefs.preferFileData && book.metaSource === "file") || otherScript;
+    const keepFile = (prefs.preferFileData && book.metaSource === "file") || otherScript || book.keepTitle;
     return L.normalizeBook({
       lookup: "matched",
       metaSource: keepFile ? book.metaSource || "file" : m.source,
@@ -1978,7 +2049,7 @@
           if (meta.chapters && meta.chapters.length > 1 && !cur.chapters.length) patch.chapters = meta.chapters;
         } else meta.fromFile = false;
       }
-      if (meta.fromFile && prefs.preferFileData) {
+      if (meta.fromFile && prefs.preferFileData && !cur.keepTitle && prefs.titleSource !== "filename") {
         if (meta.title !== cur.title) patch.title = meta.title;
         if (meta.author && meta.author !== cur.author) patch.author = meta.author;
         patch.metaSource = "file";
@@ -2006,6 +2077,7 @@
     const rs = window.BookReader.getSettings();
     f.theme.value = prefs.theme;
     f.preferFileData.checked = !!prefs.preferFileData;
+    f.titleSource.value = prefs.titleSource === "filename" ? "filename" : "file";
     f.autoLookup.checked = !!prefs.autoLookup;
     f.openWith.value = prefs.openWith;
     f.readerTheme.value = rs.theme;
@@ -2020,8 +2092,24 @@
     if (target) target.scrollIntoView({ block: "start" });
     else settingsDialog.querySelector(".dialog-body").scrollTop = 0;
   }
+  /** Settings → Book titles come from. Switching to file names offers to rename the books already there. */
+  function setTitleSource(value) {
+    const was = prefs.titleSource;
+    prefs.titleSource = value;
+    savePrefs();
+    render();
+    if (value === "filename" && was !== "filename" && books.some((b) => b.filePath)) {
+      setTimeout(() => {
+        const withFiles = books.filter((b) => b.filePath).map((b) => b.id);
+        if (confirm(`New books will take their titles from their file names.\n\nAlso change the ${withFiles.length} book${withFiles.length === 1 ? "" : "s"} already in your library?`)) {
+          titlesFromNames(withFiles, { ask: false });
+        }
+      }, 50);
+    }
+  }
   function onSettingsChange() {
     const f = settingsForm.elements;
+    if ((f.titleSource.value === "filename" ? "filename" : "file") !== (prefs.titleSource === "filename" ? "filename" : "file")) setTitleSource(f.titleSource.value);
     Object.assign(prefs, {
       theme: f.theme.value,
       preferFileData: f.preferFileData.checked,
@@ -2760,7 +2848,7 @@
   function setPref(key, value) { prefs[key] = value; savePrefs(); render(); }
   function handleMenu(msg) {
     const { cmd, value } = msg || {};
-    const keepReader = ["theme", "auto-lookup", "prefer-file", "open-with", "settings", "reader-fullscreen"].includes(cmd);
+    const keepReader = ["theme", "auto-lookup", "prefer-file", "title-source", "open-with", "settings", "reader-fullscreen"].includes(cmd);
     if (!keepReader && window.BookReader.isOpen()) window.BookReader.close();
     const commands = {
       "add-folders": pickFolder,
@@ -2787,6 +2875,8 @@
       "open-with": () => setPref("openWith", value === "system" ? "system" : "reader"),
       theme: () => setPref("theme", ["light", "dark"].includes(value) ? value : "system"),
       favorites: () => setPref("favorites", !!value),
+      "name-titles": titlesFromNamesShown,
+      "title-source": () => setTitleSource(value === "filename" ? "filename" : "file"),
     };
     if (commands[cmd]) commands[cmd]();
   }
@@ -2965,6 +3055,7 @@
     const actions = {
       "export-json": exportJson,
       "refresh-files": enqueueRefresh,
+      "name-titles": titlesFromNamesShown,
       duplicates: openDuplicates,
       "ai-sort": () => openAiDialog(),
       settings: () => openSettings(),
@@ -2998,6 +3089,24 @@
       if (b) setRating(Number(b.dataset.star));
     });
     $("#btn-lookup").addEventListener("click", lookupIsbn);
+    $("#btn-name-title").addEventListener("click", () => {
+      const b = books.find((x) => x.id === editingId);
+      const n = b && S.titleFromName(bookPaths(b));
+      if (!n || !n.title) {
+        $("#lookup-status").textContent = "The file name doesn't give a title.";
+        $("#lookup-status").className = "hint error";
+        return;
+      }
+      const f = form.elements;
+      f.title.value = n.title;
+      if (n.author) f.author.value = n.author;
+      if (n.series && !f.series.value) { f.series.value = n.series; f.seriesIndex.value = n.seriesIndex ?? ""; }
+      if (n.narrator && !f.narrator.value) f.narrator.value = n.narrator;
+      f.title.classList.remove("invalid");
+      titleFromNameUsed = true;
+      $("#lookup-status").textContent = `Title from the file name: “${n.title}”${n.author ? ` by ${n.author}` : ""}. Click Save to keep it.`;
+      $("#lookup-status").className = "hint";
+    });
     $("#btn-find-online").addEventListener("click", findOnline);
     $("#candidates").addEventListener("click", (e) => {
       const c = e.target.closest("[data-cand]");

@@ -351,11 +351,25 @@
     return "";
   }
   const JUNK_VALUE = /^(unknown|untitled|none|n\/a|anonymous|author|title|book|document\d*|microsoft word.*|.*\.(docx?|rtf|txt|indd|qxd|pdf|epub|tex|dvi)|calibre.*|adobe.*|\(?null\)?)$/i;
+  // Other names that tools, scanners and publishers leave in the title field instead of the book's title.
+  const JUNK_TITLE = new RegExp("^(?:" + [
+    "untitled[-_ ]?\\d*", "(?:new |blank )?document[-_ ]?\\d*", "doc[-_ ]?\\d+", "book[-_ ]?\\d+", "layout[-_ ]?\\d+", "page[-_ ]?\\d+",
+    "microsoft (?:word|powerpoint|excel|publisher)\\b.*", "(?:abbyy|finereader|acrobat|pdf ?creator|pdf ?factory|pdf ?architect|nitro|foxit|ghostscript|quark|indesign|pagemaker|latex|tex output).*",
+    "(?:scan|img|image|dsc|dscn|photo)[-_ ]?\\d*", "\\d[\\d\\s._-]*", "[a-z]{0,3}\\d{5,}[a-z\\d]*", "[a-f0-9]{16,}", "[A-Z0-9]{10}",
+    "cover", "front ?cover", "title ?page", "copyright", "contents", "table of contents", "print", "preface", "isbn[\\s:\\d-]*", "ebook", "e-book",
+    "https?:\\/\\/.*", "www\\..*", "[^\\s@]+@[^\\s@]+\\.[a-z]{2,}",
+    ".*\\.(?:docx?|rtf|txt|indd|qxd|qxp|pdf|epub|fb2|mobi|djvu|tex|dvi|odt|pages|ps|eps|ai|psd|tiff?|jpe?g|png|html?|xml|p65|pm\\d)",
+    "(?:новый |пустой )?документ[-_ ]?\\d*", "книга[-_ ]?\\d+", "без (?:имени|названия)", "безымянный.*", "обложка", "титул", "содержание", "оглавление", "копирайт",
+    // Computer user names that tools write as the "author".
+    "admin(?:istrator)?", "user\\d*", "owner", "windows user", "default", "customer", "guest", "pc", "home", "пользователь", "администратор", "владелец",
+    // File-name-like identifiers: "MISTBORN_FINAL_EMPIRE_v2", "book_final_2".
+    "[\\p{L}\\d]+(?:_[\\p{L}\\d]+)+",
+  ].join("|") + ")$", "iu");
   // Placeholder titles/authors that PDF tools write in other languages ("Unknown title", "Untitled"…).
   const JUNK_PLACEHOLDER = /^(неизвестн\S*|без названия|безымянн\S*|sans titre|titre inconnu|inconnu|sin t[ií]tulo|desconocido|unbenannt|unbekannt|senza titolo|sconosciuto|sem t[ií]tulo|desconhecido|bez tytułu|nieznany|naamloos|onbekend|無題|未命名|无标题|제목 없음)(\s+\S+)?$/iu;
   function cleanValue(s) {
     s = L.repairMojibake(String(s || "").replace(/\s+/g, " ").trim());
-    if (s.length < 2 || s.length > 250 || JUNK_VALUE.test(s) || JUNK_PLACEHOLDER.test(s) || !/\p{L}/u.test(s)) return "";
+    if (s.length < 2 || s.length > 250 || JUNK_VALUE.test(s) || JUNK_TITLE.test(s) || JUNK_PLACEHOLDER.test(s) || !/\p{L}/u.test(s)) return "";
     // Reject strings that are mostly control/garbage characters (e.g. encrypted PDF metadata).
     const bad = (s.match(/[\u0000-\u001f\u007f-\u009f�]/g) || []).length;
     return bad > s.length * 0.05 ? "" : s;
@@ -806,6 +820,22 @@
     };
   }
 
+  /**
+   * A book's title (and author, series…) from its file name — or, for an audiobook made of several
+   * files, from its folder's name. `paths` are the book's files in playing order.
+   */
+  function titleFromName(paths) {
+    const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
+    if (!list.length) return null;
+    if (list.length > 1) {
+      const dir = bookDirOf(list[0]);
+      const g = parseFilename(dir || list[0], { folder: !!dir });
+      return { title: g.title, author: g.author, series: g.series, seriesIndex: g.seriesIndex, narrator: g.narrator };
+    }
+    const g = parseFilename(list[0]);
+    return { title: g.title, author: g.author, series: g.series, seriesIndex: g.seriesIndex, narrator: g.narrator };
+  }
+
   // ---------- DjVu ----------
   /** Title, author, year, publisher and ISBN from a DjVu book's metadata, or an ISBN printed in its text layer. */
   async function readDjvuMetadata(blob) {
@@ -854,6 +884,9 @@
     try {
       const embedded = await reader(file, { withCover: !!opts.withCover });
       if (embedded) {
+        // A "title" that is only the author's or publisher's name isn't the book's title.
+        const sameAs = (a, b) => a && b && normText(a) === normText(b);
+        if (sameAs(embedded.title, embedded.author) || sameAs(embedded.title, embedded.publisher) || sameAs(embedded.title, guess.author)) embedded.title = "";
         if (embedded.title && embedded.title.length >= 2) { meta.title = embedded.title; meta.fromFile = true; }
         if (embedded.author) meta.author = embedded.author;
         if (embedded.isbn) meta.isbn = embedded.isbn;
@@ -1025,6 +1058,9 @@
       fromTags,
       series: series ? L.repairMojibake(series) : "",
       seriesIndex: series ? seriesIndex : null,
+      // What the file name (one file) or the folder name (several files) says.
+      nameTitle: fromName.title || "",
+      nameAuthor: fromName.author || "",
       language: pick("language"),
       description,
     };
@@ -1239,7 +1275,7 @@
   }
 
   const api = {
-    findIsbnInText,
+    findIsbnInText, titleFromName,
     EBOOK_EXTENSIONS, AUDIO_EXTENSIONS, SKIP_DIRS, extOf, isEbookFile, isAudioFile, isLibraryFile, isImageFile,
     planAudiobooks, bookDirOf, cleanAlbum, isCoverImageName, decodeMarkup, smartTitleCase, naturalCompare,
     classifyGenre, ALL_GENRES, isGenreName,

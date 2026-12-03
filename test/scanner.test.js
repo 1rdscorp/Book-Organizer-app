@@ -501,3 +501,33 @@ test("audiobooks: series from tags, the album or the folder", () => {
   [b] = S.planAudiobooks([{ relPath: "A/x.m4b", size: 1, tags: t({ title: "Guards! Guards! (Discworld #8)", artist: "Terry Pratchett" }) }]);
   assert.deepEqual([b.title, b.series, b.seriesIndex], ["Guards! Guards!", "Discworld", 8]);
 });
+
+// ---------- Titles from file names ----------
+test("junk titles and authors written by tools are ignored", () => {
+  for (const t of ["Untitled-1", "Document1", "Microsoft Word - draft.docx", "ABBYY FineReader 11", "scan0001", "IMG_2034", "B00ABC1234",
+    "Cover", "Copyright", "www.lib.ru", "Новый документ", "Без названия", "report.indd", "MISTBORN_FINAL_EMPIRE_v2", "Admin", "Пользователь"]) {
+    assert.equal(S.cleanValue(t), "", t);
+  }
+  for (const t of ["Dune", "Fahrenheit 451", "Catch-22", "Война и мир", "Cover Her Face", "2001: A Space Odyssey", "Mars 2112", "Jane Austen"]) {
+    assert.equal(S.cleanValue(t), t, t);
+  }
+});
+
+test("a book file whose title is junk (or just the author's name) takes the title from its file name", async () => {
+  const epub = (title, author) => new Blob([makeZip({
+    "META-INF/container.xml": `<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>`,
+    "c.opf": `<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>${title}</dc:title><dc:creator>${author}</dc:creator></metadata><manifest/><spine/></package>`,
+  })]);
+  let m = await S.extractMetadata(epub("Microsoft Word - Document1.docx", "Admin"), "Books/Ursula K. Le Guin - A Wizard of Earthsea.epub");
+  assert.deepEqual([m.title, m.author, m.fromFile], ["A Wizard of Earthsea", "Ursula K. Le Guin", false]);
+  m = await S.extractMetadata(epub("Isaac Asimov", "Isaac Asimov"), "Books/Isaac Asimov - Foundation.epub");
+  assert.deepEqual([m.title, m.author], ["Foundation", "Isaac Asimov"]);
+});
+
+test("titleFromName: files, and audiobook folders", () => {
+  assert.deepEqual(S.titleFromName(["Books/Pratchett, Terry - [Discworld 08] - Guards! Guards!.epub"]),
+    { title: "Guards! Guards!", author: "Terry Pratchett", series: "Discworld", seriesIndex: 8, narrator: "" });
+  const audio = S.titleFromName(["A/Jane Austen - Emma (read by Juliet Stevenson)/CD1/01.mp3", "A/Jane Austen - Emma (read by Juliet Stevenson)/CD2/01.mp3"]);
+  assert.deepEqual([audio.title, audio.author, audio.narrator], ["Emma", "Jane Austen", "Juliet Stevenson"]);
+  assert.equal(S.titleFromName([]), null);
+});

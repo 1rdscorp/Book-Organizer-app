@@ -229,6 +229,7 @@ function registerIpc() {
       autoLookup: !!state.autoLookup,
       preferFileData: !!state.preferFileData,
       favorites: !!state.favorites,
+      titleSource: pick(state.titleSource, ["file", "filename"], "file"),
     };
     nativeTheme.themeSource = menuState.theme;
     buildMenu();
@@ -308,7 +309,7 @@ function createWindow() {
 // ---------- Menu bar ----------
 const GROUPS = [["none", "None"], ["genre", "Genre"], ["author", "Author"], ["folder", "Folder"], ["format", "File type"], ["status", "Status"], ["shelf", "Shelf"], ["decade", "Decade"], ["series", "Series"], ["language", "Language"], ["favorite", "Favorites"]];
 const SORTS = [["added", "Recently added"], ["title", "Title"], ["author", "Author (last name)"], ["year", "Year (newest)"], ["rating", "Rating"], ["pages", "Pages"], ["series", "Series (in order)"]];
-let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true, favorites: false };
+let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true, favorites: false, titleSource: "file" };
 
 function send(cmd, value) {
   const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
@@ -339,6 +340,7 @@ function buildMenu() {
         },
         { type: "separator" },
         { label: "Read Titles && Covers from Book Files", click: () => send("refresh-files") },
+        { label: "Titles from File Names (Books Shown)…", click: () => send("name-titles") },
         { label: "Look Up Missing Books Online", click: () => send("retry-lookup") },
         { type: "separator" },
         { label: "Load Sample Books", click: () => send("sample") },
@@ -385,6 +387,13 @@ function buildMenu() {
         { label: "Cloud Sync && Downloads…", click: () => send("settings", "sync") },
         { label: "AI Assistant…", click: () => send("settings", "ai") },
         { type: "separator" },
+        {
+          label: "Book Titles From",
+          submenu: [
+            { label: "Inside the Book File", type: "radio", checked: menuState.titleSource !== "filename", click: () => send("title-source", "file") },
+            { label: "File Name", type: "radio", checked: menuState.titleSource === "filename", click: () => send("title-source", "filename") },
+          ],
+        },
         { label: "Use Title && Cover from the Book File", type: "checkbox", checked: menuState.preferFileData, click: (item) => send("prefer-file", item.checked) },
         { label: "Look Up Missing Details Online", type: "checkbox", checked: menuState.autoLookup, click: (item) => send("auto-lookup", item.checked) },
         {

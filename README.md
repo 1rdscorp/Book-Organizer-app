@@ -77,6 +77,13 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 ### Ebook and audiobook folders from your computer
 - **Add folders**: click **📁 Add folders** (once per folder), or **drag one or more folders** onto the page. All subfolders are scanned for ebooks (EPUB, PDF, MOBI, AZW/AZW3, KFX, FB2, DjVu, CBZ/CBR, LIT, PDB) and audiobooks (MP3, M4B, M4A, AAC, OGG, Opus, FLAC, WAV, WMA). Hidden and system folders are skipped.
 - **Titles from the files**: the app reads the title, author, ISBN, series, description and language embedded in the book files (see *Details from the book itself* below). Otherwise it reads them from the file name, understanding common patterns like `Author - Title`, `Title - Author`, `Last, First - Title`, `Title by Author`, `Title (Author)`, `Title (1999)`, ISBN-only names, and junk such as `[retail]` or `(z-lib.org)`.
+- **Junk titles are skipped**: titles that tools leave inside files instead of the book's title — "Document1", "Microsoft Word - draft.docx", "ABBYY FineReader 11", "scan0001", "Untitled-1", "Без названия", a title that is just the author's name, identifiers like `BOOK_FINAL_v2` — and authors like "Admin" or "Пользователь" are ignored, and the file name is used instead.
+- **Titles from file names**: when the file names are better than what's inside the files, take the title from the name:
+  - **Settings → Book titles and authors come from → The file name** (*Settings → Book Titles From → File Name* in the desktop app) for every book you add. Switching it offers to rename the books already in your library too.
+  - **📄 Use the file name** next to *Title* in *Edit book*, or right-click a book → **📄 Title from file name**, for one book.
+  - **⋯ → Titles from file names (books shown)…** (*File → Titles from File Names…*) for all the books on screen: narrow them with the search box or filters first, e.g. one folder. It shows examples first, and there's **Undo**.
+  - The file name's author, series and number (and an audiobook folder's narrator) come along. An audiobook made of several files takes its folder's name.
+  - Titles you take from file names, or type yourself in *Edit book*, are kept: online lookups and **Read Titles & Covers from Book Files** don't change them.
 - **Series from file and folder names**: `Pratchett - Discworld 08 - Guards! Guards!`, `[Discworld 08]`, `Guards! Guards! (Discworld #8)`, `The Wheel of Time, Book 3 - The Dragon Reborn`, `Дозоры 1. Ночной дозор`, and numbered files in a series folder (`Foundation/02 - Foundation and Empire`).
 - **Titles and covers from the internet**: each book is matched on [Open Library](https://openlibrary.org), with [Google Books](https://books.google.com) as a fallback. This fills in the proper title, author, cover picture, original publication year, ISBN, page count and genre. Books that can't be matched are flagged under **Folders → "N not found online — review"**. For any book, **🔎 Find title & cover online** in the edit dialog lets you pick the right edition from a list of matches with covers.
 - **Automatic sorting**: every book is assigned a genre (Fantasy, Science fiction, Mystery, History, Computers & programming, …), and the library is grouped by genre. Genre folders you already use (e.g. `Books/Fantasy/…`) take priority, and author-named folders help identify the author. Use **Group** to regroup by author, series, folder, file type, status, shelf, decade, language or favorites.
@@ -154,7 +161,7 @@ Windows such as *Edit book*, *Settings*, *Duplicates* and *Sort with AI* close o
 
 ### Right-click menu
 Right-click any book (or select it and press the Menu key / `Shift+F10`) for quick actions:
-- **📖 Read** / **🎧 Listen** / **Open file**, **♡ Add to / Remove from Favorites**, **⏮ Listen from the beginning** (audiobooks you've started), **✏️ Edit details…**, and **📂 Show in folder** (desktop app).
+- **📖 Read** / **🎧 Listen** / **Open file**, **♡ Add to / Remove from Favorites**, **📄 Title from file name**, **⏮ Listen from the beginning** (audiobooks you've started), **✏️ Edit details…**, and **📂 Show in folder** (desktop app).
 - **🖼️ Remove cover picture**: the book shows its plain generated cover. The removed picture doesn't come back from online lookups or **Read Titles & Covers from Book Files**. Use **Restore cover picture** in the same menu, or set a cover URL in *Edit details*, to bring one back.
 - **🗑️ Delete from library**, with **Undo**. This doesn't touch the file.
 - **🗑️ Delete file (Recycle Bin)…** (desktop app): moves the book's file (all of an audiobook's files) to the Recycle Bin and removes it from the library.
@@ -176,7 +183,7 @@ In the desktop app, right-clicking a text box (in *Add book* / *Edit book*, the 
 - In the desktop app you can also tick **Move the removed copies' files to the Recycle Bin**. You can restore them from the Recycle Bin.
 
 ### Settings
-Folders, theme (same as Windows / light / dark), title & cover source, online lookups, how books open, and reading theme, font and text size. Open it from **Settings → Preferences…** in the desktop app, or **⋯ → Settings…** in the browser.
+Folders, theme (same as Windows / light / dark), where titles come from (inside the book file, or the file name), title & cover source, online lookups, how books open, and reading theme, font and text size. Open it from **Settings → Preferences…** in the desktop app, or **⋯ → Settings…** in the browser.
 
 ### Catalog
 
