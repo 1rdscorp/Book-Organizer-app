@@ -147,7 +147,17 @@ label > input, label > select, label > textarea { color: var(--text); font-size:
 .book-meta { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .book-title { font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .book-author { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.book-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px; }
+.book-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; margin-top: 2px; }
+/* The status ("To read" / "To listen") with the 📖 / 🎧 icon under it */
+.status-col { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.open-icon {
+  display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  font-size: 17px; line-height: 1; cursor: pointer; background: var(--surface-2); border: 1px solid var(--border);
+  transition: transform .1s, background .15s;
+}
+.open-icon:hover { background: var(--accent); border-color: var(--accent); transform: scale(1.08); }
+.open-icon.playing { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 3px rgba(0, 0, 0, .08); }
+.book { user-select: none; } /* double-clicking a book opens it instead of selecting its text */
 .stars-display { color: var(--star); font-size: 13px; letter-spacing: 1px; }
 .stars-display .off { color: var(--border); }
 .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: #fff; white-space: nowrap; }
@@ -167,6 +177,8 @@ label > input, label > select, label > textarea { color: var(--text); font-size:
 .books.list .book-title { flex: 2 1 220px; -webkit-line-clamp: 1; }
 .books.list .book-author { flex: 1 1 140px; }
 .books.list .book-extra { flex: 1 1 120px; font-size: 13px; color: var(--muted); }
+.books.list .status-col { flex-direction: row; align-items: center; }
+.books.list .open-icon { width: 28px; height: 28px; font-size: 14px; }
 .books.grid .book-extra { display: none; }
 
 .empty {
