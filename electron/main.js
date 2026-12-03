@@ -10,6 +10,7 @@ const { Readable } = require("node:stream");
 const Scanner = require("../scanner.js");
 const registerSync = require("./sync.js");
 const registerAI = require("./ai.js");
+const { serveWma } = require("./wma.js");
 
 const ROOT = path.join(__dirname, "..");
 const IS_WIN = process.platform === "win32";
@@ -122,6 +123,8 @@ async function serveMedia(request) {
   if (!full) return new Response("Not found", { status: 404 });
   const st = await fs.stat(full).catch(() => null);
   if (!st || !st.isFile()) return new Response("Not found", { status: 404 });
+  // WMA: decoded here into WAV as it plays (the window's engine has no WMA decoder).
+  if (Scanner.extOf(full) === "wma") return serveWma(request, full);
   const size = st.size;
   const type = MIME[Scanner.extOf(full)] || "application/octet-stream";
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") || "");
@@ -413,7 +416,7 @@ function buildMenu() {
             detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nCtrl+Shift+F  Favorites only\nRight-click a book  Read, favorite, edit, remove cover, delete\nRight-click a text box  Cut, copy, paste\nRight-click the picture in Edit book  Paste or copy a picture\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library\n\nAudiobook player:\nSpace  Play / pause\n← / →  Back 15 s / forward 30 s\nMedia keys on your keyboard work too",
           }),
         },
-        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog, read and listen to your books, ebook and audiobook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla).\nDjVu rendering by djvu-rs (MIT)." }) },
+        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog, read and listen to your books, ebook and audiobook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla).\nDjVu rendering by djvu-rs (MIT).\nWMA decoding by FFmpeg (LGPL-2.1), via @audio/decode-wma." }) },
       ],
     },
   ];

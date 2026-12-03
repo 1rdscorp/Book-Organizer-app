@@ -224,9 +224,12 @@
   function hideError() { el.error.hidden = true; }
   function playError() {
     const fmt = cur ? String(cur.tracks[cur.track].format || cur.book.format || "").toLowerCase() : "";
-    return fmt === "wma"
-      ? "WMA files can't be played in Book Organizer."
-      : "This file can't be played. It may be damaged, or in a format this app can't play.";
+    if (fmt === "wma") {
+      return window.desktop
+        ? "This WMA file can't be played here. It may be copy-protected (DRM) or recorded as WMA Voice."
+        : "WMA audiobooks play in the Book Organizer desktop app. In the browser, open the file in another app.";
+    }
+    return "This file can't be played. It may be damaged, or in a format this app can't play.";
   }
 
   function mediaMetadata() {

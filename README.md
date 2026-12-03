@@ -99,7 +99,7 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - **It remembers where you stopped** in every audiobook and picks up a few seconds earlier, so you hear where you were ("Continue listening · 42%"). Positions travel with Cloud Sync, and a finished book is marked *Read* (with Undo).
 - Audiobooks show their length and narrator in the library. Use the **Type** filter (*Ebooks / Audiobooks / Physical books*) to see just one kind. Stats count audiobooks and hours of listening.
 - In the desktop app, **⬇ Download to this PC** copies a multi-file audiobook as a folder (keeping its CD folders), and the player uses the copy when it's there.
-- WMA files are cataloged but can't be played inside the app; **Open in default app** plays them in your usual player.
+- **WMA audiobooks play too** (in the desktop app): WMA 1, WMA 2 (WMA 9 Standard), WMA Pro and WMA Lossless are decoded with FFmpeg's WMA decoders as you listen, so long files start at once and seeking, chapters, speed and the sleep timer work as for MP3s. Copy-protected (DRM) WMA files and WMA Voice recordings can't be played; for those, and in the browser version, **Open in default app** plays them in your usual player.
 
 ### Russian (Cyrillic) titles
 - Russian titles, authors and narrators are read correctly from **file and folder names, tags and book files**, including old files saved in **Windows-1251**, **KOI8-R** or DOS (866) encoding: ID3 tags from Winamp-era taggers, FB2 and EPUB metadata, MOBI files and CSV imports.
@@ -234,9 +234,11 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `djvu.js` | DjVu structure with no DOM code: page directory, bookmarks, metadata, hidden text (its BZZ/ZP decoder follows the MIT-licensed djvu-rs crates) |
 | `player.js` | Audiobook player: chapters, speed, sleep timer, media keys, remembered positions |
 | `vendor/pdfjs/` | PDF.js, bundled into plain scripts by `npm run vendor:pdfjs` so it works from `file://`, plus its image decoders, character maps and standard fonts in `data/` |
+| `electron/wma.js` | Plays WMA in the desktop app: decodes it as you listen and streams WAV to the player through `bookmedia://` (with seeking) |
+| `vendor/wma/` | [@audio/decode-wma](https://github.com/audiojs/decode/tree/master/packages/decode-wma): FFmpeg's WMA decoders compiled to WebAssembly (LGPL-2.1-or-later, see its `LICENSE` and `LICENSE.ffmpeg`; source: FFmpeg `release/7.1` built by that project's `build.sh`), bundled by `npm run vendor:wma` |
 | `vendor/djvu/` | [djvu-rs](https://github.com/matyushkin/djvu-rs) (MIT), the WebAssembly DjVu page renderer, bundled into plain scripts by `npm run vendor:djvu` |
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
-| `test/` | Unit tests for `lib.js`, `scanner.js`, `audiometa.js` (tiny audio files in `test/fixtures/audio`), `djvu.js` (`test/fixtures/djvu`) and `ai-core.js` |
+| `test/` | Unit tests for `lib.js`, `scanner.js`, `audiometa.js` (tiny audio files in `test/fixtures/audio`), `electron/wma.js`, `djvu.js` (`test/fixtures/djvu`) and `ai-core.js` |
 | `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files, audio streaming (`bookmedia://`, with seeking); `sync.js` handles Cloud Sync and downloads |
 | `ai-core.js` | AI sorting without provider specifics: builds the request and JSON schema, validates the answers |
 | `electron/ai.js` | AI providers (Anthropic SDK, OpenAI, Gemini, Ollama), encrypted API keys, model lists |
