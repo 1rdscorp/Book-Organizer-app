@@ -155,22 +155,14 @@ module.exports = function registerSync(ipcMain, { allowRoots, resolveInside, isA
   ipcMain.handle("sync-open-folder", () => (config.folder ? shell.openPath(config.folder) : ""));
 
   // ---------- Downloading books to this PC ----------
-  ipcMain.handle("download-book", async (e, root, relPath, bookId) => {
-    const src = resolveInside(root, relPath);
-    await fs.mkdir(config.downloadDir, { recursive: true });
-    const base = path.basename(src);
-    const ext = path.extname(base);
-    const stem = base.slice(0, base.length - ext.length);
-    let name = base;
-    for (let n = 2; fss.existsSync(path.join(config.downloadDir, name)); n++) name = `${stem} (${n})${ext}`;
-    const dest = path.join(config.downloadDir, name);
-    const part = dest + ".part";
-    const total = (await fs.stat(src)).size;
+  /** Copy files with progress reports; on failure nothing half-copied is left behind. */
+  async function copyFiles(e, bookId, pairs, total) {
     let done = 0, lastSent = 0;
-    try {
+    for (const { src, dest } of pairs) {
+      await fs.mkdir(path.dirname(dest), { recursive: true });
       await new Promise((resolve, reject) => {
         const rs = fss.createReadStream(src);
-        const ws = fss.createWriteStream(part);
+        const ws = fss.createWriteStream(dest);
         rs.on("data", (chunk) => {
           done += chunk.length;
           const now = Date.now();
@@ -181,17 +173,72 @@ module.exports = function registerSync(ipcMain, { allowRoots, resolveInside, isA
         ws.on("finish", resolve);
         rs.pipe(ws);
       });
+    }
+    e.sender.send("download-progress", { bookId, done: total, total });
+  }
+  const failed = (err) => new Error("Download failed: " + (err.code === "ENOSPC" ? "this PC's disk is full" : err.message));
+  const SAFE_NAME = /[<>:"/\\|?*\u0000-\u001f]+/g;
+
+  // One file (an ebook or a single-file audiobook), or the tracks of an audiobook (relPath is a
+  // list): those are copied into a folder of their own, keeping their CD 1 / CD 2 layout.
+  ipcMain.handle("download-book", async (e, root, relPath, bookId) => {
+    await fs.mkdir(config.downloadDir, { recursive: true });
+    if (Array.isArray(relPath)) {
+      const rels = relPath.filter((r) => typeof r === "string").slice(0, 3000);
+      if (!rels.length) throw new Error("Nothing to download");
+      const srcs = rels.map((r) => resolveInside(root, r));
+      const dirs = rels.map((r) => r.split("/").slice(0, -1));
+      let common = dirs[0];
+      for (const d of dirs) { let i = 0; while (i < common.length && i < d.length && common[i] === d[i]) i++; common = common.slice(0, i); }
+      const inner = rels.map((r) => r.split("/").slice(common.length).join("/"));
+      const base = (common[common.length - 1] || path.basename(srcs[0], path.extname(srcs[0]))).replace(SAFE_NAME, " ").trim() || "Audiobook";
+      let name = base;
+      for (let n = 2; fss.existsSync(path.join(config.downloadDir, name)); n++) name = `${base} (${n})`;
+      const part = path.join(config.downloadDir, name + ".part");
+      let total = 0;
+      for (const src of srcs) total += (await fs.stat(src)).size;
+      try {
+        await fs.rm(part, { recursive: true, force: true });
+        await copyFiles(e, bookId, srcs.map((src, i) => ({ src, dest: path.join(part, ...inner[i].split("/")) })), total);
+        await fs.rename(part, path.join(config.downloadDir, name));
+      } catch (err) {
+        await fs.rm(part, { recursive: true, force: true }).catch(() => {});
+        throw failed(err);
+      }
+      return { root: config.downloadDir, relPath: name + "/" + inner[0], folder: name, files: inner.map((r) => name + "/" + r), size: total };
+    }
+    const src = resolveInside(root, relPath);
+    const base = path.basename(src);
+    const ext = path.extname(base);
+    const stem = base.slice(0, base.length - ext.length);
+    let name = base;
+    for (let n = 2; fss.existsSync(path.join(config.downloadDir, name)); n++) name = `${stem} (${n})${ext}`;
+    const dest = path.join(config.downloadDir, name);
+    const part = dest + ".part";
+    const total = (await fs.stat(src)).size;
+    try {
+      await copyFiles(e, bookId, [{ src, dest: part }], total);
       await fs.rename(part, dest);
     } catch (err) {
       await fs.rm(part, { force: true }).catch(() => {});
-      throw new Error("Download failed: " + (err.code === "ENOSPC" ? "this PC's disk is full" : err.message));
+      throw failed(err);
     }
-    e.sender.send("download-progress", { bookId, done: total, total });
     return { root: config.downloadDir, relPath: name, size: total };
   });
 
-  ipcMain.handle("remove-download", async (_e, relPath) => {
-    try { await shell.trashItem(resolveInside(config.downloadDir, relPath)); return ""; } catch (err) { return err.message || "Couldn't remove the file"; }
+  // A downloaded file, or (folder) a downloaded audiobook's folder, goes to the Recycle Bin.
+  ipcMain.handle("remove-download", async (_e, relPath, folder) => {
+    try {
+      if (typeof folder === "string" && folder) {
+        if (folder !== path.basename(folder) || folder === "." || folder === ".." || /[\\/]/.test(folder)) throw new Error("Bad folder");
+        const dir = path.join(config.downloadDir, folder);
+        if (!(await isDir(dir))) throw new Error("The folder isn't there any more");
+        await shell.trashItem(dir);
+        return "";
+      }
+      await shell.trashItem(resolveInside(config.downloadDir, relPath));
+      return "";
+    } catch (err) { return err.message || "Couldn't remove the file"; }
   });
 
   ipcMain.handle("choose-download-dir", async (e) => {

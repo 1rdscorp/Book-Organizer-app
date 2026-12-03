@@ -1,11 +1,14 @@
-/* Ebook folder scanning helpers: file-name parsing, EPUB/PDF metadata
- * extraction, genre classification and online title/cover matching.
- * DOM-free so it runs in the browser (window.BookScanner) and in Node tests. */
+/* Ebook and audiobook folder scanning helpers: file-name parsing, EPUB/PDF/audio metadata
+ * extraction, grouping audio tracks into audiobooks, genre classification and online
+ * title/cover matching. DOM-free so it runs in the browser (window.BookScanner) and in Node tests. */
 (function (root) {
   "use strict";
-  const L = typeof module !== "undefined" && module.exports ? require("./lib.js") : root.BookLib;
+  const isNode = typeof module !== "undefined" && module.exports;
+  const L = isNode ? require("./lib.js") : root.BookLib;
+  const A = isNode ? require("./audiometa.js") : root.AudioMeta;
 
   const EBOOK_EXTENSIONS = ["epub", "pdf", "mobi", "azw", "azw3", "kfx", "fb2", "djvu", "djv", "cbz", "cbr", "lit", "pdb", "ibooks"];
+  const AUDIO_EXTENSIONS = L.AUDIO_FORMATS;
   const SKIP_DIRS = /^(\.|__MACOSX$|\$RECYCLE\.BIN$|System Volume Information$|node_modules$)/i;
 
   function extOf(name) {
@@ -15,40 +18,51 @@
   function isEbookFile(name) {
     return !String(name).startsWith(".") && EBOOK_EXTENSIONS.includes(extOf(name));
   }
+  function isAudioFile(name) {
+    return !String(name).startsWith(".") && AUDIO_EXTENSIONS.includes(extOf(name));
+  }
+  /** Files that become books: ebooks and audiobook tracks. */
+  function isLibraryFile(name) {
+    return isEbookFile(name) || isAudioFile(name);
+  }
+  /** Pictures that can be an audiobook folder's cover (cover.jpg, folder.jpg…). */
+  function isImageFile(name) {
+    return !String(name).startsWith(".") && /\.(jpe?g|png|webp|gif|bmp)$/i.test(name);
+  }
 
   // ---------- Genre classification ----------
   // Strong genres win over "weak" ones (audience / generic labels).
   const GENRE_RULES = [
-    ["Science fiction", /science[\s-]*fiction|sci-?fi|\bsf\b|space opera|dystopi|cyberpunk|time travel|\brobots?\b|\baliens?\b|extraterrestrial|post-?apocalyptic/i],
-    ["Fantasy", /fantasy|\bmagic|wizards?|dragons?|witch|\belves\b|sword and sorcery|mythical|fairy tales?/i],
-    ["Horror", /horror|ghost stor|vampires?|zombies?|haunted|\bsupernatural/i],
-    ["Mystery", /myster|detective|crime fiction|whodunit|sherlock|private investigators?|police procedural|\bmurder/i],
-    ["Thriller", /thriller|suspense|espionage|spy stor|\bspies\b/i],
-    ["Romance", /romance|love stor|romantic/i],
-    ["Historical fiction", /historical (fiction|novel)|fiction,? historical/i],
-    ["Comics & graphic novels", /comic|graphic novel|manga|cartoons/i],
-    ["Poetry", /poetry|\bpoems?\b/i],
-    ["Drama", /\bdrama\b|\bplays\b|playwright|theat(er|re)\b/i],
-    ["Biography & memoir", /biograph|memoir|autobiograph|diaries|personal narratives/i],
-    ["History", /\bhistory\b|civilization|world war|\bancient\b|medieval|archaeolog/i],
-    ["Philosophy", /philosoph|\bethics\b|metaphysics|existential|stoic/i],
-    ["Religion & spirituality", /religio|spiritual|\bbible\b|christian|islam|buddhis|theolog|meditation/i],
-    ["Psychology", /psycholog|cognitive|neuroscience|mental health|behavioral/i],
-    ["Self-help", /self[\s-]help|personal development|\bsuccess\b|motivation|productivity|happiness|\bhabits?\b/i],
-    ["Business & economics", /business|economic|\bfinance|investing|management|marketing|entrepreneur|leadership|\bmoney\b/i],
-    ["Computers & programming", /computer|programming|software|algorithm|javascript|python|\bjava\b|web development|data science|machine learning|artificial intelligence|database|\blinux\b/i],
-    ["Science & nature", /\bscience(?![\s-]*fiction)\b|physics|chemistry|biology|astronomy|cosmology|\bevolution\b|ecology|mathemat|geology|natural history/i],
-    ["Health & fitness", /\bhealth\b|fitness|nutrition|\bdiet\b|medicine|medical|exercise|\byoga\b/i],
-    ["Cooking", /\bcook|recipes|\bbaking\b|cuisine/i],
-    ["Art & design", /\bart\b|\barts\b|design|photograph|painting|architecture|\bmusic\b/i],
-    ["Travel", /\btravel|guidebooks?/i],
-    ["Politics & society", /politic|sociology|social science|government|feminis|journalism|current events/i],
+    ["Science fiction", /science[\s-]*fiction|sci-?fi|\bsf\b|space opera|dystopi|cyberpunk|time travel|\brobots?\b|\baliens?\b|extraterrestrial|post-?apocalyptic|фантастик|киберпанк|антиутопи|постапокалип|космическая опера|попаданц/i],
+    ["Fantasy", /fantasy|\bmagic|wizards?|dragons?|witch|\belves\b|sword and sorcery|mythical|fairy tales?|фэнтези|фентези|волшебн|магия|магическ|драконы|эльфы/i],
+    ["Horror", /horror|ghost stor|vampires?|zombies?|haunted|\bsupernatural|ужас|хоррор|мистик|вампир|зомби|призрак/i],
+    ["Mystery", /myster|detective|crime fiction|whodunit|sherlock|private investigators?|police procedural|\bmurder|детектив|криминальн|расследовани/i],
+    ["Thriller", /thriller|suspense|espionage|spy stor|\bspies\b|триллер|боевик|шпионск/i],
+    ["Romance", /romance|love stor|romantic|любовн|романтическ|романтика/i],
+    ["Historical fiction", /historical (fiction|novel)|fiction,? historical|историческ\S* (роман|проза)/i],
+    ["Comics & graphic novels", /comic|graphic novel|manga|cartoons|комикс|манга/i],
+    ["Poetry", /poetry|\bpoems?\b|поэзи|стихи|стихотворени/i],
+    ["Drama", /\bdrama\b|\bplays\b|playwright|theat(er|re)\b|драматурги|пьес[аы]|^драма$/i],
+    ["Biography & memoir", /biograph|memoir|autobiograph|diaries|personal narratives|биограф|мемуар|воспоминани|автобиограф/i],
+    ["History", /\bhistory\b|civilization|world war|\bancient\b|medieval|archaeolog|история|историческ/i],
+    ["Philosophy", /philosoph|\bethics\b|metaphysics|existential|stoic|философ/i],
+    ["Religion & spirituality", /religio|spiritual|\bbible\b|christian|islam|buddhis|theolog|meditation|религи|духовн|библия|православ|христиан|ислам|буддизм|богослов|эзотерик/i],
+    ["Psychology", /psycholog|cognitive|neuroscience|mental health|behavioral|психолог/i],
+    ["Self-help", /self[\s-]help|personal development|\bsuccess\b|motivation|productivity|happiness|\bhabits?\b|саморазвити|личностный рост|мотиваци|продуктивност|привычк/i],
+    ["Business & economics", /business|economic|\bfinance|investing|management|marketing|entrepreneur|leadership|\bmoney\b|бизнес|экономик|финанс|инвестиц|менеджмент|маркетинг|предпринимат|лидерств/i],
+    ["Computers & programming", /computer|programming|software|algorithm|javascript|python|\bjava\b|web development|data science|machine learning|artificial intelligence|database|\blinux\b|программировани|компьютер|информатик|алгоритм|базы данных|машинное обучение|искусственный интеллект/i],
+    ["Science & nature", /\bscience(?![\s-]*fiction)\b|physics|chemistry|biology|astronomy|cosmology|\bevolution\b|ecology|mathemat|geology|natural history|научно-популяр|физика|химия|биология|астрономи|математик|геологи|эволюци|естествознани/i],
+    ["Health & fitness", /\bhealth\b|fitness|nutrition|\bdiet\b|medicine|medical|exercise|\byoga\b|здоровь|медицин|фитнес|питание|диет|йога/i],
+    ["Cooking", /\bcook|recipes|\bbaking\b|cuisine|кулинари|рецепт|выпечк/i],
+    ["Art & design", /\bart\b|\barts\b|design|photograph|painting|architecture|\bmusic\b|искусств|дизайн|фотографи|живопис|архитектур|музык/i],
+    ["Travel", /\btravel|guidebooks?|путешестви|путеводител/i],
+    ["Politics & society", /politic|sociology|social science|government|feminis|journalism|current events|политик|социологи|обществ|журналистик/i],
   ];
   const WEAK_GENRE_RULES = [
-    ["Young adult", /young adult|\bteen|\bya\b|adolescen/i],
-    ["Children's", /juvenile|children|picture books|nursery/i],
-    ["Classics", /classic/i],
-    ["Literary fiction", /fiction|novels?\b|literature|short stories/i],
+    ["Young adult", /young adult|\bteen|\bya\b|adolescen|подростк|молод[её]жн/i],
+    ["Children's", /juvenile|children|picture books|nursery|детск|сказк|для детей/i],
+    ["Classics", /classic|классик/i],
+    ["Literary fiction", /fiction|novels?\b|literature|short stories|проза|художественн|литератур|роман|рассказ|повест|новелл/i],
   ];
   const ALL_GENRES = GENRE_RULES.concat(WEAK_GENRE_RULES).map((r) => r[0]);
   const WEAK_GENRES = WEAK_GENRE_RULES.map((r) => r[0]);
@@ -78,10 +92,10 @@
   }
 
   // ---------- File-name parsing ----------
-  const NAME_PARTICLES = /^(van|von|der|den|de|da|di|del|della|du|le|la|bin|ibn|al|el|st\.?)$/i;
-  const TITLE_WORDS = /^(the|a|an|of|and|in|on|to|for|with|from|at|is|my|your|how|what|why|when|who|guide|book|introduction|handbook|volume|vol|edition|series|part)$/i;
+  const NAME_PARTICLES = /^(van|von|der|den|de|da|di|del|della|du|le|la|bin|ibn|al|el|st\.?|фон|ван|де|ибн|оглы|кызы)$/i;
+  const TITLE_WORDS = /^(the|a|an|of|and|in|on|to|for|with|from|at|is|my|your|how|what|why|when|who|guide|book|introduction|handbook|volume|vol|edition|series|part|и|в|во|на|с|со|о|об|обо|по|к|ко|из|от|до|за|под|над|про|без|для|или|как|что|это|не|ни|у|же|книга|часть|том|глава|руководство|введение|сборник|серия|выпуск|издание|роман|повесть|рассказы|избранное|аудиокнига)$/i;
 
-  const FOLDER_WORDS = /^(books?|e-?books?|library|collection|downloads?|documents?|calibre|kindle|reading|misc|new|old|other|various|unsorted|archive|files|pdfs?|epubs?|stuff|backup|desktop)$/i;
+  const FOLDER_WORDS = /^(books?|e-?books?|audio-?books?|audio|audible|mp3|library|collection|downloads?|documents?|calibre|kindle|reading|misc|new|old|other|various|unsorted|archive|files|pdfs?|epubs?|stuff|backup|desktop|книги|книга|библиотека|коллекция|загрузки|документы|разное|новое|новые|старое|архив|файлы|аудиокниги|аудиокнига|аудио|литература|чтение|прочее|электронные)$/i;
   function isGenreName(s) {
     const t = String(s).trim().toLowerCase();
     return ALL_GENRES.some((g) => g.toLowerCase() === t);
@@ -109,24 +123,47 @@
     if (s.split(/\s+/).length <= 3) score += 0.5;
     return score;
   }
-  /** "Tolkien, J. R. R." -> "J. R. R. Tolkien" */
-  function flipName(s) {
-    const m = /^([^,]+),\s*([^,]+)$/.exec(String(s).trim());
-    return m && !/\s(and|&)\s/i.test(s) ? m[2] + " " + m[1] : String(s).trim();
+  /**
+   * Put names in "first name last name" order: "Tolkien, J. R. R." / "Tolkien J.R.R." -> "J. R. R. Tolkien",
+   * "Булгаков М. А." -> "М. А. Булгаков", "Булгаков Михаил Афанасьевич" -> "Михаил Афанасьевич Булгаков".
+   */
+  function flipName(input) {
+    const s = String(input).trim();
+    const m = /^([^,]+),\s*([^,]+)$/.exec(s);
+    if (m) return /\s(and|&|и)\s/i.test(s) ? s : m[2] + " " + m[1];
+    const initials = /^(\p{Lu}\p{Ll}[\p{Ll}'’]*(?:-\p{Lu}\p{Ll}+)?)\s+((?:\p{Lu}\.\s?){1,3})$/u.exec(s);
+    if (initials) return initials[2].trim().replace(/\.(?=\p{Lu})/gu, ". ") + " " + initials[1];
+    const patronymic = /^(\p{Lu}\p{Ll}+(?:-\p{Lu}\p{Ll}+)?)\s+(\p{Lu}\p{Ll}+)\s+(\p{Lu}\p{Ll}+(?:вич|вна|ична|инична|ьич))$/u.exec(s);
+    if (patronymic) return `${patronymic[2]} ${patronymic[3]} ${patronymic[1]}`;
+    return s;
   }
   function smartTitleCase(s) {
     if (s !== s.toLowerCase() && s !== s.toUpperCase()) return s;
+    // Russian titles use sentence case: "Мастер и Маргарита", not "Мастер И Маргарита".
+    if (L.scriptOf(s) === "cyrillic") {
+      return s.toLowerCase().replace(/(^|[.!?:]\s+|\s[-–—]\s+)(\p{L})/gu, (m, pre, ch) => pre + ch.toUpperCase());
+    }
     const small = /^(a|an|the|of|and|or|in|on|to|for|with|at|by|from|but|nor)$/i;
     return s.toLowerCase().replace(/[\p{L}\d'’]+/gu, (w, i) => (i > 0 && small.test(w) ? w : w[0].toUpperCase() + w.slice(1)));
   }
+  // "(Аудиокнига)", "[Unabridged]", "(128 kbps)"… in audiobook file and folder names.
+  const AUDIO_NOISE = /\s*[([]\s*(?:аудиокнига|аудиоспектакль|audio ?book|unabridged|abridged|mp3|m4b|\d{2,3}\s*kbps)\s*[)\]]\s*/gi;
+  const READ_BY = /\s*[([]\s*(?:read by|narrated by|narrator|читает|читают|чтец|исполнитель|исп\.)\s*:?\s*([^()[\]]{3,60})[)\]]\s*/i;
 
-  /** Guess title/author/year/ISBN from a relative path like "Books/Fantasy/Tolkien - The Hobbit (1937).epub". */
-  function parseFilename(path) {
-    const parts = String(path || "").split(/[\\/]/).filter(Boolean);
+  /**
+   * Guess title/author/year/ISBN from a relative path like "Books/Fantasy/Tolkien - The Hobbit (1937).epub".
+   * With { folder: true } the last part is a folder name (an audiobook's folder), not a file.
+   */
+  function parseFilename(path, { folder = false } = {}) {
+    const parts = String(path || "").split(/[\\/]/).filter(Boolean).map(L.repairMojibake);
     const file = parts.pop() || "";
     const dirs = parts;
-    const base = file.replace(/\.[a-z0-9]{1,6}$/i, "");
+    const base = folder ? file : file.replace(/\.[a-z0-9]{1,6}$/i, "");
     let name = base;
+    let narrator = "";
+    const readBy = READ_BY.exec(name);
+    if (readBy) { narrator = readBy[1].trim(); name = name.replace(readBy[0], " "); }
+    name = name.replace(AUDIO_NOISE, " ").trim() || name;
     if (!/[\s_]/.test(name) && /[a-z]-[a-z]/i.test(name)) name = name.replace(/-/g, " "); // "clean-code"
     if (!/\s/.test(name)) name = name.replace(/[_.]+/g, " ");
     name = name.replace(/_/g, " ");
@@ -175,17 +212,19 @@
       const g = classifyGenre([label]);
       if (!genreHint && g.genre && (g.strong || isGenreName(label))) genreHint = g.genre;
       const generic = label.split(/\s+/).some((w) => FOLDER_WORDS.test(w));
-      if (!authorHint && !g.genre && !generic && looksLikePerson(label)) authorHint = label;
+      if (!authorHint && !g.genre && !generic && !/^(cd|disc|disk|диск|часть|part)\s*\d/i.test(label) && looksLikePerson(label)) authorHint = label;
     }
     if (!author && authorHint) author = authorHint;
-    title = title.replace(/\s+(?:#\d+|\d{1,2})$/, "").trim(); // trailing series index
+    // Trailing series index ("Dune 2"), but not a volume number ("Book 2", "Том 1").
+    title = title.replace(/(?<!(?:^|\s)(?:book|vol|volume|part|том|книга|часть|кн|т)\.?)\s+(?:#\d+|\d{1,2})$/i, "").trim();
     return {
       title: smartTitleCase(title || name || (isbn ? "" : base)),
       author: author ? flipName(smartTitleCase(author)) : "",
       year,
       isbn,
       genreHint,
-      format: extOf(file),
+      narrator,
+      format: folder ? "" : extOf(file),
       folder: dirs.join("/"),
     };
   }
@@ -239,6 +278,16 @@
     throw new Error("Unsupported compression " + entry.method);
   }
 
+  /** Decode an XML document's bytes: byte-order mark, then the declared encoding, then UTF-8 or a guessed Cyrillic code page. */
+  function decodeMarkup(bytes) {
+    if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xef && bytes[1] === 0xbb)) return L.decodeText(bytes);
+    const head = new TextDecoder("latin1").decode(bytes.subarray(0, 200));
+    const enc = (/^\s*<\?xml[^>]*encoding\s*=\s*["']([\w.:-]+)["']/i.exec(head) || [])[1];
+    if (enc && !/^utf-?8$/i.test(enc)) {
+      try { return new TextDecoder(enc).decode(bytes); } catch { /* unknown name: guess below */ }
+    }
+    return L.decodeLegacy(bytes, "utf-8");
+  }
   function decodeXml(s) {
     return String(s)
       .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
@@ -254,7 +303,7 @@
   // Placeholder titles/authors that PDF tools write in other languages ("Unknown title", "Untitled"…).
   const JUNK_PLACEHOLDER = /^(неизвестн\S*|без названия|безымянн\S*|sans titre|titre inconnu|inconnu|sin t[ií]tulo|desconocido|unbenannt|unbekannt|senza titolo|sconosciuto|sem t[ií]tulo|desconhecido|bez tytułu|nieznany|naamloos|onbekend|無題|未命名|无标题|제목 없음)(\s+\S+)?$/iu;
   function cleanValue(s) {
-    s = String(s || "").replace(/\s+/g, " ").trim();
+    s = L.repairMojibake(String(s || "").replace(/\s+/g, " ").trim());
     if (s.length < 2 || s.length > 250 || JUNK_VALUE.test(s) || JUNK_PLACEHOLDER.test(s) || !/\p{L}/u.test(s)) return "";
     // Reject strings that are mostly control/garbage characters (e.g. encrypted PDF metadata).
     const bad = (s.match(/[\u0000-\u001f\u007f-\u009f�]/g) || []).length;
@@ -330,11 +379,10 @@
     const byName = new Map(entries.map((e) => [e.name, e]));
     const byLower = new Map(entries.map((e) => [e.name.toLowerCase(), e]));
     const find = (name) => byName.get(name) || byLower.get(String(name).toLowerCase()) || null;
-    const dec = new TextDecoder();
     let opfEntry = null;
     const container = find("META-INF/container.xml");
     if (container) {
-      const xml = dec.decode(await readZipEntry(blob, container));
+      const xml = decodeMarkup(await readZipEntry(blob, container));
       const m = /full-path\s*=\s*["']([^"']+)["']/i.exec(xml);
       if (m) opfEntry = find(resolveZipPath("", m[1]));
     }
@@ -342,7 +390,7 @@
     if (!opfEntry || opfEntry.size > 4 * 1024 * 1024) throw new Error("No EPUB package document");
     const opfPath = opfEntry.name;
     const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/") + 1) : "";
-    const xml = dec.decode(await readZipEntry(blob, opfEntry));
+    const xml = decodeMarkup(await readZipEntry(blob, opfEntry));
     const meta = parseOpf(xml);
 
     const manifest = new Map();
@@ -380,7 +428,7 @@
         const target = resolveZipPath(opfDir, ref.href);
         if (IMAGE_EXT.test(target)) coverPath = target;
         else if (find(target) && find(target).size < 512 * 1024) {
-          const page = dec.decode(await readZipEntry(blob, find(target)));
+          const page = decodeMarkup(await readZipEntry(blob, find(target)));
           const img = /<(?:img|(?:\w+:)?image)\b[^>]*>/i.exec(page);
           if (img) {
             const a = attrsOf(img[0]);
@@ -431,7 +479,7 @@
     const offsets = [];
     for (let i = 0; i < count; i++) offsets.push(list.getUint32(i * 8));
     offsets.push(blob.size);
-    const pdbName = decodeLatin1(new Uint8Array(head.buffer, 0, 32)).replace(/\0.*$/s, "").replace(/_/g, " ");
+    const pdbName = L.decodeLegacy(new Uint8Array(head.buffer, 0, 32)).replace(/\0.*$/s, "").replace(/_/g, " ");
     const rec0 = new DataView(await blob.slice(offsets[0], Math.min(offsets[1], offsets[0] + 256 * 1024)).arrayBuffer());
     const meta = { title: "", author: "", isbn: "", year: null, publisher: "", subjects: [] };
     if (rec0.byteLength < 24 || String.fromCharCode(rec0.getUint8(16), rec0.getUint8(17), rec0.getUint8(18), rec0.getUint8(19)) !== "MOBI") {
@@ -439,8 +487,9 @@
       return meta;
     }
     const headerLen = rec0.getUint32(20);
-    const encoding = rec0.getUint32(28) === 65001 ? "utf-8" : "windows-1252";
-    const dec = new TextDecoder(encoding);
+    const utf8 = rec0.getUint32(28) === 65001;
+    // Files marked Windows-1252 often hold Russian text in Windows-1251: guess from the bytes.
+    const dec = { decode: (bytes) => (utf8 ? new TextDecoder().decode(bytes) : L.decodeLegacy(bytes)) };
     const bytesAt = (off, len) => new Uint8Array(rec0.buffer, rec0.byteOffset + off, Math.max(0, Math.min(len, rec0.byteLength - off)));
     const fullNameOff = rec0.getUint32(84), fullNameLen = rec0.getUint32(88);
     const firstImage = headerLen >= 0x5c ? rec0.getUint32(108) : 0xffffffff;
@@ -484,7 +533,6 @@
     }
     return meta;
   }
-  function decodeLatin1(bytes) { return new TextDecoder("windows-1252").decode(bytes); }
 
   // ---------- FB2 (FictionBook) ----------
   const FB2_GENRES = [
@@ -497,9 +545,7 @@
     [/^child/, "Children's"], [/^comics/, "Comics & graphic novels"], [/^business|economic/, "Business & economics"],
   ];
   function decodeFb2(bytes) {
-    const head = new TextDecoder("latin1").decode(bytes.subarray(0, 200));
-    const enc = (/encoding\s*=\s*["']([\w-]+)["']/i.exec(head) || [])[1] || "utf-8";
-    try { return new TextDecoder(enc).decode(bytes); } catch { return new TextDecoder().decode(bytes); }
+    return decodeMarkup(bytes);
   }
   function parseFb2(text, { withCover = false } = {}) {
     const titleInfo = (/<title-info>([\s\S]*?)<\/title-info>/i.exec(text) || [])[1] || "";
@@ -555,7 +601,7 @@
     const meta = { title: "", author: "", isbn: "", year: null, publisher: "", subjects: ["Comics"] };
     const info = entries.find((e) => /(^|\/)comicinfo\.xml$/i.test(e.name));
     if (info && info.size < 1024 * 1024) {
-      const xml = new TextDecoder().decode(await readZipEntry(blob, info));
+      const xml = decodeMarkup(await readZipEntry(blob, info));
       const pick = (tag) => decodeXml((new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "i").exec(xml) || [])[1] || "");
       const series = pick("Series"), number = pick("Number"), title = pick("Title");
       meta.title = cleanValue(series ? `${series}${number ? " #" + number : ""}${title ? ": " + title : ""}` : title);
@@ -656,6 +702,7 @@
   async function extractMetadata(file, relPath, opts = {}) {
     const guess = parseFilename(relPath || file.name);
     const meta = { ...guess, subjects: [], publisher: "", fromFile: false, cover: null };
+    if (AUDIO_EXTENSIONS.includes(guess.format)) return extractAudioMetadata(file, relPath || file.name, meta, opts);
     const reader = EMBEDDED_READERS[guess.format];
     if (!reader) return meta;
     try {
@@ -673,8 +720,173 @@
     return meta;
   }
 
+  // ---------- Audiobooks ----------
+  // A folder of tracks is one audiobook (CD1/CD2… subfolders included). A folder can also hold
+  // several single-file audiobooks (M4B files, or long MP3s with their own album tags).
+  const DISC_DIR = /^(?:cd|disc|disk|part|pt|vol(?:ume)?|диск|часть|ч\.)\s*[-_.]?\s*\d{1,3}$/i;
+  const COVER_IMAGE = /(^|[\s_.-])(cover|folder|front|albumart\w*|обложка|cover_?art)([\s_.-]|$)/i;
+  const TRACK_LIKE = /^\s*\d{1,4}(?!\d)|(?:^|[\s_.-])(?:track|chapter|chap|ch|part|pt|disc|cd|глава|гл|часть|трек|диск|раздел)\.?\s*[-_]?\s*\d+|[\s_.-]\d{1,4}\s*$/i;
+  const DISC_MARK = /\s*[([,:-]?\s*(?:cd|disc|disk|диск|часть|part)\s*\d+(?:\s*(?:of|из|\/)\s*\d+)?\s*[)\]]?\s*$/i;
+  const stemOf = (relPath) => relPath.split("/").pop().replace(/\.[a-z0-9]{1,6}$/i, "");
+  const dirOf = (relPath) => relPath.split("/").slice(0, -1).join("/");
+  /** An album tag without "(Unabridged)", "CD 2"… so all discs of one book share it. */
+  function cleanAlbum(album) {
+    return String(album || "").replace(AUDIO_NOISE, " ").replace(DISC_MARK, "").replace(/\s+/g, " ").trim();
+  }
+  const albumKey = (album) => normText(cleanAlbum(album));
+  /** "cover.jpg", "Folder.png", "обложка.jpg"… */
+  const isCoverImageName = (name) => COVER_IMAGE.test(stemOf(String(name || "")));
+  /** The audiobook a file belongs to: its folder, or the parent of a "CD 1" / "Disc 2" folder. */
+  function bookDirOf(relPath) {
+    const parts = relPath.split("/");
+    parts.pop();
+    if (parts.length && DISC_DIR.test(parts[parts.length - 1])) parts.pop();
+    return parts.join("/");
+  }
+  function mostCommon(values) {
+    const counts = new Map();
+    for (const v of values) if (v) counts.set(v, (counts.get(v) || 0) + 1);
+    let best = "", n = 0;
+    for (const [v, c] of counts) if (c > n) { best = v; n = c; }
+    return best;
+  }
+  function sortTracks(files) {
+    const numbered = files.every((f) => f.tags.track != null) &&
+      new Set(files.map((f) => `${f.tags.disc || 0}:${f.tags.track}`)).size === files.length;
+    return files.slice().sort((a, b) => (numbered
+      ? (a.tags.disc || 0) - (b.tags.disc || 0) || a.tags.track - b.tags.track
+      : naturalCompare(a.relPath, b.relPath)));
+  }
+  /** Split one folder's audio files into books. */
+  function groupFolder(list) {
+    const byAlbum = new Map();
+    for (const f of list) {
+      const key = albumKey(f.tags.album);
+      if (!byAlbum.has(key)) byAlbum.set(key, []);
+      byAlbum.get(key).push(f);
+    }
+    const untagged = byAlbum.get("") || [];
+    byAlbum.delete("");
+    const albums = Array.from(byAlbum.values());
+    // Every track with its own "album" (sloppy tags): treat the folder as one book.
+    const sloppy = albums.length >= 3 && albums.filter((g) => g.length === 1).length >= albums.length * 0.8 &&
+      list.reduce((n, f) => n + (f.tags.duration || 0), 0) / list.length < 3600 &&
+      list.filter((f) => TRACK_LIKE.test(stemOf(f.relPath))).length >= list.length * 0.6;
+    if (sloppy) return [list];
+    if (untagged.length && albums.length === 1) { albums[0].push(...untagged); return albums; }
+    if (untagged.length) {
+      const trackish = untagged.filter((f) => TRACK_LIKE.test(stemOf(f.relPath))).length >= untagged.length * 0.6;
+      const long = untagged.every((f) => (f.tags.duration || 0) >= 3600 || /^m4b$/i.test(extOf(f.relPath)));
+      if (untagged.length > 1 && long && !trackish) for (const f of untagged) albums.push([f]);
+      else albums.push(untagged);
+    }
+    return albums;
+  }
+  function readByOf(...texts) {
+    for (const t of texts) {
+      const m = READ_BY.exec(String(t || ""));
+      if (m) return m[1].trim();
+      const r = A.readByFrom(t);
+      if (r) return r;
+    }
+    return "";
+  }
+
+  /**
+   * Turn the audio files of one imported folder into audiobooks.
+   * files: [{ relPath, size, tags }] where tags come from AudioMeta.readAudioMetadata (no cover needed);
+   * images: relPaths of pictures found next to them (cover.jpg…); rootName: the imported folder's name.
+   * Returns [{ paths (playing order), title, author, narrator, year, genre, publisher, duration,
+   * chapters (single-file books), trackTitles, format, size, image, fromTags }].
+   */
+  function planAudiobooks(files, { images = [], rootName = "" } = {}) {
+    const byDir = new Map();
+    for (const f of files) {
+      const dir = bookDirOf(f.relPath);
+      if (!byDir.has(dir)) byDir.set(dir, []);
+      byDir.get(dir).push(f);
+    }
+    const books = [];
+    for (const [dir, list] of byDir) {
+      const groups = groupFolder(list);
+      for (const group of groups) books.push(describeAudiobook(sortTracks(group), dir, { images, rootName, shared: groups.length > 1 }));
+    }
+    return books;
+  }
+
+  function describeAudiobook(tracks, dir, { images = [], rootName = "", shared = false } = {}) {
+    const single = tracks.length === 1;
+    const first = tracks[0], t = first.tags;
+    const pick = (key) => mostCommon(tracks.map((f) => f.tags[key]));
+    const dirName = dir ? dir.split("/").pop() : rootName;
+    const fromName = single ? parseFilename(first.relPath) : parseFilename(dir || rootName, { folder: true });
+    const album = cleanAlbum(pick("album"));
+    let title = "";
+    if (single) {
+      const tagTitle = String(t.title || "").replace(AUDIO_NOISE, " ").trim();
+      title = tagTitle && !(album && TRACK_LIKE.test(tagTitle)) ? tagTitle : album || tagTitle;
+    } else title = album;
+    const fromTags = !!title;
+    if (!title) title = fromName.title || dirName || stemOf(first.relPath);
+    const tagAuthor = pick("albumArtist") || pick("artist");
+    const author = tagAuthor ? flipName(tagAuthor.split(/\s*[;/]\s*/)[0]) : fromName.author;
+    let narrator = pick("narrator") || fromName.narrator || readByOf(dirName, pick("comment"), album, t.title);
+    const composer = pick("composer");
+    if (!narrator && composer && normText(composer) !== normText(author)) narrator = composer;
+    if (narrator && normText(narrator) === normText(author)) narrator = "";
+    const genre = classifyGenre([pick("genre")]);
+    const duration = tracks.reduce((n, f) => n + (f.tags.duration || 0), 0);
+    // A picture next to the files: cover.jpg / folder.jpg first, then any picture in the book's folder
+    // or its CD folders. When a folder holds several books, only a picture named like the book counts.
+    const near = images.filter((p) => dirOf(p) === dir || tracks.some((f) => dirOf(f.relPath) === dirOf(p)));
+    const image = shared
+      ? near.find((p) => [stemOf(first.relPath), title].some((n) => normText(n) === normText(stemOf(p)))) || ""
+      : near.find((p) => COVER_IMAGE.test(stemOf(p))) || near[0] || "";
+    const formats = tracks.map((f) => extOf(f.relPath));
+    return {
+      paths: tracks.map((f) => f.relPath),
+      title: smartTitleCase(L.repairMojibake(title)),
+      author: author ? L.repairMojibake(author) : "",
+      narrator: L.repairMojibake(narrator || ""),
+      year: tracks.map((f) => f.tags.year).find(Boolean) || fromName.year || null,
+      genre: fromName.genreHint || (genre.strong ? genre.genre : "") || parseFilename(first.relPath).genreHint,
+      subjects: [pick("genre")].filter(Boolean),
+      publisher: pick("publisher"),
+      duration: Math.round(duration),
+      chapters: single ? t.chapters || [] : [],
+      trackTitles: tracks.map((f, i) => f.tags.title || stemOf(f.relPath) || `Track ${i + 1}`),
+      trackDurations: tracks.map((f) => f.tags.duration || 0),
+      format: mostCommon(formats) || formats[0],
+      size: tracks.reduce((n, f) => n + (f.size || 0), 0),
+      image,
+      fromTags,
+    };
+  }
+  /** Title, author, narrator, length, chapters and cover of one audio file (single-file view). */
+  async function extractAudioMetadata(file, relPath, meta, opts) {
+    try {
+      const tags = await A.readAudioMetadata(file, meta.format, { withCover: !!opts.withCover });
+      const book = describeAudiobook([{ relPath, size: file.size, tags }], dirOf(relPath));
+      Object.assign(meta, {
+        title: book.title || meta.title,
+        author: book.author || meta.author,
+        narrator: book.narrator,
+        year: book.year || meta.year,
+        publisher: book.publisher,
+        subjects: book.subjects,
+        duration: book.duration,
+        chapters: book.chapters,
+        audio: tags,
+        fromFile: book.fromTags,
+        cover: tags.cover || null,
+      });
+    } catch { /* unreadable tags: keep the file-name guess */ }
+    return meta;
+  }
+
   // ---------- Online matching ----------
-  const STOP = new Set(["the", "a", "an", "of", "and", "or", "in", "on", "to", "for", "with", "at", "by", "from", "le", "la", "les", "el", "der", "die", "das", "book", "novel", "edition"]);
+  const STOP = new Set(["the", "a", "an", "of", "and", "or", "in", "on", "to", "for", "with", "at", "by", "from", "le", "la", "les", "el", "der", "die", "das", "book", "novel", "edition",
+    "и", "в", "во", "на", "с", "о", "об", "по", "к", "из", "от", "за", "для", "книга", "роман"]);
   function normText(s) {
     return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   }
@@ -724,6 +936,7 @@
     return String(title || "")
       .replace(/\((?:[^()]*(?:series|book|vol)[^()]*)\)/gi, " ")
       .replace(/\b(?:book|vol(?:ume)?|part|#)\s*\d+\b/gi, " ")
+      .replace(/(^|\s)(?:книга|том|часть|кн\.|т\.)\s*\d+(?=\s|$|[.,:;])/gi, " ")
       .replace(/(^|\s)\d{1,2}(?=\s|$)/g, " ")
       .replace(/[:;].*$/, (m) => (m.length > 3 ? m : ""))
       .replace(/\s+/g, " ")
@@ -852,7 +1065,9 @@
   }
 
   const api = {
-    EBOOK_EXTENSIONS, SKIP_DIRS, extOf, isEbookFile, classifyGenre, ALL_GENRES, isGenreName,
+    EBOOK_EXTENSIONS, AUDIO_EXTENSIONS, SKIP_DIRS, extOf, isEbookFile, isAudioFile, isLibraryFile, isImageFile,
+    planAudiobooks, bookDirOf, cleanAlbum, isCoverImageName, decodeMarkup, smartTitleCase, naturalCompare,
+    classifyGenre, ALL_GENRES, isGenreName,
     looksLikePerson, parseFilename, flipName, readZipDirectory, readZipEntry, parseOpf, readEpubMetadata,
     readEpubPackage, resolveZipPath, readMobiMetadata, parseFb2, decodeFb2, readFb2Metadata, readCbzMetadata,
     listComicPages, sniffImageType, cleanValue, decodeXml, READABLE_FORMATS,

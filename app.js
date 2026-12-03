@@ -3,12 +3,14 @@
   "use strict";
   const L = window.BookLib;
   const S = window.BookScanner;
+  const A = window.AudioMeta;
   // Present when running as the installed desktop app (see electron/preload.js).
   const desktop = window.desktop || null;
   const STORAGE_KEY = "book-organizer:v1";
   const PREFS_KEY = "book-organizer:prefs";
 
   // ---------- State ----------
+  let repairedOnLoad = false;
   let books = load();
   let folders = loadFolders();
   // Deleted books/folders ({ id: deletedAt }, folders as "folder:<id>") so deletions reach other synced PCs.
@@ -20,7 +22,7 @@
   const sync = { enabled: false, busy: false, again: false, lastMtime: 0, timer: null, poll: null, status: "off", message: "", lastSyncAt: null, savedBy: "", savedAt: "" };
   let syncCfg = { folder: "", libraryFile: "", downloadDir: "", computer: "" };
   const prefs = Object.assign(
-    { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false,
+    { view: "grid", sort: "added", group: "none", status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false, media: "",
       autoLookup: true, preferFileData: true, openWith: "reader", theme: "system" },
     safeParse(storageGet(PREFS_KEY)) || {}
   );
@@ -39,7 +41,20 @@
   function load() {
     const data = safeParse(storageGet(STORAGE_KEY));
     const list = Array.isArray(data) ? data : Array.isArray(data && data.books) ? data.books : [];
-    return list.map((b) => L.normalizeBook(b)).filter((b) => b.title);
+    return list.map((b) => L.normalizeBook(repairText(b))).filter((b) => b.title);
+  }
+  /** Russian titles imported by older versions could be garbled ("Ìàñòåð è Ìàðãàðèòà"): fix them. */
+  function repairText(b) {
+    if (!b || typeof b !== "object") return b;
+    let changed = false;
+    const out = { ...b };
+    for (const k of ["title", "author", "publisher", "narrator"]) {
+      if (typeof b[k] !== "string" || !b[k]) continue;
+      const fixed = L.repairMojibake(b[k]);
+      if (fixed !== b[k]) { out[k] = fixed; changed = true; }
+    }
+    if (changed) { out.updatedAt = new Date().toISOString(); repairedOnLoad = true; }
+    return out;
   }
   function loadFolders() {
     const data = safeParse(storageGet(STORAGE_KEY));
@@ -110,6 +125,16 @@
   const downloads = safeParse(storageGet(DOWNLOADS_KEY)) || {};
   const saveDownloads = () => storageSet(DOWNLOADS_KEY, JSON.stringify(downloads));
   const localCopy = (book) => (desktop && book && downloads[book.id] ? downloads[book.id] : null);
+  /** The downloaded copy of one file of a book (index = track number for audiobooks in several files). */
+  function localCopyAt(book, index = 0) {
+    const c = localCopy(book);
+    if (!c) return null;
+    if (Array.isArray(c.files)) return c.files[index] ? { root: c.root, relPath: c.files[index] } : null;
+    return index === 0 ? { root: c.root, relPath: c.relPath } : null;
+  }
+  const isAudio = (b) => !!b && b.media === "audio";
+  /** The files of a book in playing order (one for ebooks and single-file audiobooks). */
+  const bookPaths = (b) => (b.tracks && b.tracks.length ? b.tracks.map((t) => t.path) : b.filePath ? [b.filePath] : []);
 
   // ---------- Helpers ----------
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -133,7 +158,12 @@
     const img = b.hideCover ? "" : b.customCover && local ? local : local && (prefs.preferFileData || !online) ? local : online || local;
     const loading = b.lookup === "pending" && !img ? " loading" : "";
     let chip = "";
-    if (b.filePath) {
+    if (b.filePath && isAudio(b)) {
+      const inApp = prefs.openWith !== "system";
+      const progress = window.BookReader.getProgress(b.id);
+      const playing = window.AudioPlayer.currentBookId() === b.id;
+      chip = `<span class="read-chip" role="button" data-read="${esc(b.id)}" title="${inApp ? "Listen in Book Organizer" : "Open in your audio app"}">${playing ? "🎧 Playing" : inApp ? "🎧 Listen" : "Open"}${progress && progress.percent ? `<span class="pct">${progress.percent}%</span>` : ""}</span>`;
+    } else if (b.filePath) {
       const inApp = prefs.openWith !== "system" && window.BookReader.canRead(b.format);
       const progress = inApp ? window.BookReader.getProgress(b.id) : null;
       chip = `<span class="read-chip" role="button" data-read="${esc(b.id)}" title="${inApp ? "Read in Book Organizer" : "Open the file"}">${inApp ? "📖 Read" : "Open"}${progress && progress.percent ? `<span class="pct">${progress.percent}%</span>` : ""}</span>`;
@@ -142,6 +172,7 @@
       ${b.format ? `<span class="fmt">${esc(b.format.toUpperCase())}</span>` : ""}
       ${localCopy(b) ? `<span class="dl-badge" title="Downloaded to this PC">⬇ On this PC</span>` : ""}
       ${chip}
+      ${isAudio(b) ? `<span class="audio-badge" title="Audiobook">🎧${b.duration ? " " + esc(L.formatDuration(b.duration)) : ""}</span>` : ""}
       <div class="c-title">${esc(b.title)}</div>
       <div class="c-author">${esc(b.author)}</div>
       ${img ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover />` : ""}
@@ -177,7 +208,7 @@
   function currentFilters() {
     return {
       query, status: prefs.status, genre: prefs.genre, shelf: prefs.shelf, tag: prefs.tag,
-      minRating: Number(prefs.minRating) || 0, folderId: prefs.folderId, unmatched: prefs.unmatched,
+      minRating: Number(prefs.minRating) || 0, folderId: prefs.folderId, unmatched: prefs.unmatched, media: prefs.media || "",
     };
   }
 
@@ -202,6 +233,7 @@
         <i style="width:${pct(s.byStatus.reading)}%;background:var(--reading)"></i>
         <i style="width:${pct(s.byStatus["to-read"])}%;background:var(--to-read)"></i>
       </div>
+      ${s.audiobooks ? `<div class="genres">🎧 ${s.audiobooks} audiobook${s.audiobooks === 1 ? "" : "s"}${s.audioHours ? ` · ${s.audioHours.toLocaleString()} h of listening` : ""}</div>` : ""}
       ${s.avgRating ? `<div class="genres">Average rating ★ ${s.avgRating}</div>` : ""}
       ${s.topGenres.length ? `<div class="genres">Top genres: ${s.topGenres.map(([g, n]) => `${esc(g)} (${n})`).join(", ")}</div>` : ""}
     `;
@@ -232,6 +264,7 @@
     fillSelect($("#filter-shelf"), shelves, "All shelves", prefs.shelf);
     fillSelect($("#filter-tag"), tags, "All tags", prefs.tag);
     $("#filter-rating").value = String(prefs.minRating || 0);
+    $("#filter-media").value = prefs.media || "";
     // Folder filter (replaces clicking a folder in the old sidebar panel).
     if (prefs.folderId && !folders.some((f) => f.id === prefs.folderId)) prefs.folderId = "";
     const counts = {};
@@ -256,16 +289,18 @@
     $$(".view-toggle button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === prefs.view)));
 
     const filtered = list.length !== books.length;
+    const playingId = window.AudioPlayer.currentBookId();
     $("#result-count").textContent = books.length
       ? filtered ? `Showing ${list.length} of ${books.length} books` : `${books.length} book${books.length === 1 ? "" : "s"}`
       : "";
 
     const card = (b) => `
-      <button type="button" class="book" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.title)}">
+      <button type="button" class="book${playingId === b.id ? " playing" : ""}" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.title)}">
         ${coverHtml(b)}
         <div class="book-meta">
           <div class="book-title">${esc(b.title)}</div>
           <div class="book-author">${esc(b.author || "Unknown author")}</div>
+          ${isAudio(b) && (b.narrator || b.duration) ? `<div class="book-extra meta-narrator">🎧 ${esc([b.narrator && "Read by " + b.narrator, b.duration && L.formatDuration(b.duration)].filter(Boolean).join(" · "))}</div>` : ""}
           <div class="book-extra">${esc([b.genre, b.year, b.shelf].filter(Boolean).join(" · "))}</div>
           <div class="book-row">
             <span class="badge ${b.status}">${L.STATUS_LABELS[b.status]}</span>
@@ -330,21 +365,35 @@
     $("#file-row").hidden = !(book && book.filePath);
     if (book && book.filePath) {
       $("#file-format").textContent = (book.format || "file").toUpperCase();
-      $("#file-path").textContent = book.filePath;
-      $("#file-path").title = book.filePath;
+      const nFiles = book.tracks.length;
+      $("#file-path").textContent = nFiles > 1 ? `${book.filePath.split("/").slice(0, -1).join("/")}/ · ${nFiles} files` : book.filePath;
+      $("#file-path").title = nFiles > 1 ? book.tracks.map((t) => t.path).join("\n") : book.filePath;
       $("#btn-show-file").hidden = !desktopLocation(book);
       $("#btn-download").hidden = !desktopLocation(book);
       $("#btn-download").textContent = localCopy(book) ? "✓ On this PC" : "⬇ Download to this PC";
-      const readable = window.BookReader.canRead(book.format);
+      const readable = isAudio(book) || window.BookReader.canRead(book.format);
       const progress = readable ? window.BookReader.getProgress(book.id) : null;
       $("#btn-read").hidden = !readable;
-      $("#btn-read").textContent = progress && progress.percent ? `📖 Continue reading (${progress.percent}%)` : "📖 Read";
+      $("#btn-read").textContent = isAudio(book)
+        ? (progress && progress.percent ? `🎧 Continue listening (${progress.percent}%)` : "🎧 Listen")
+        : (progress && progress.percent ? `📖 Continue reading (${progress.percent}%)` : "📖 Read");
       $("#btn-open-file").textContent = desktopLocation(book) ? "Open in default app" : "Open file";
     }
     form.elements.title.classList.remove("invalid");
     const b = book || {};
-    for (const name of ["isbn", "title", "author", "genre", "shelf", "year", "pages", "publisher", "cover", "notes"]) {
+    for (const name of ["isbn", "title", "author", "narrator", "genre", "shelf", "year", "pages", "publisher", "cover", "notes"]) {
       form.elements[name].value = b[name] ?? "";
+    }
+    // Audiobooks: narrator and length instead of pages.
+    const audio = isAudio(book);
+    $("#narrator-wrap").hidden = !audio;
+    $("#pages-wrap").hidden = audio;
+    $("#length-wrap").hidden = !audio;
+    if (audio) {
+      const parts = [b.duration ? L.formatDuration(b.duration) : "unknown"];
+      if (b.tracks.length > 1) parts.push(`${b.tracks.length} files`);
+      else if (b.chapters.length > 1) parts.push(`${b.chapters.length} chapters`);
+      $("#length-display").value = parts.join(" · ");
     }
     form.elements.status.value = b.status || (prefs.status !== "all" ? prefs.status : "to-read");
     form.elements.tags.value = (b.tags || []).join(", ");
@@ -518,6 +567,7 @@
     const idx = books.findIndex((b) => b.id === id);
     if (idx < 0) return;
     const [removed] = books.splice(idx, 1);
+    if (window.AudioPlayer.currentBookId() === removed.id) window.AudioPlayer.close();
     save();
     render();
     cleanupRemoved([removed.id]);
@@ -572,9 +622,18 @@
     const book = books.find((b) => b.id === id);
     const loc = book && desktopLocation(book);
     if (!loc) return;
-    if (!confirm(`Move this file to the Recycle Bin and remove the book from your library?\n\n${book.filePath}\n\nYou can restore it from the Recycle Bin. Note: network drives often have no Recycle Bin, so a file there may be deleted permanently.`)) return;
-    const err = await desktop.trashFile(loc.root, loc.relPath);
-    if (err) { toast("Couldn't move the file: " + err); return; }
+    const paths = bookPaths(book);
+    const what = paths.length > 1 ? `these ${paths.length} files` : "this file";
+    if (!confirm(`Move ${what} to the Recycle Bin and remove the book from your library?\n\n${paths.slice(0, 6).join("\n")}${paths.length > 6 ? `\n… and ${paths.length - 6} more` : ""}\n\nYou can restore ${paths.length > 1 ? "them" : "it"} from the Recycle Bin. Note: network drives often have no Recycle Bin, so a file there may be deleted permanently.`)) return;
+    if (window.AudioPlayer.currentBookId() === id) window.AudioPlayer.close();
+    let failed = 0, lastErr = "";
+    for (const p of paths) {
+      const l = desktopLocation(book, p);
+      const err = l ? await desktop.trashFile(l.root, l.relPath) : "Not in a folder";
+      if (err) { failed++; lastErr = err; }
+    }
+    if (failed === paths.length) { toast("Couldn't move the file: " + lastErr); return; }
+    if (failed) toast(`${failed} of ${paths.length} files couldn't be moved: ${lastErr}`);
     books = books.filter((b) => b.id !== id);
     save();
     render();
@@ -593,10 +652,11 @@
     ctxReturnFocus = returnFocus || null;
     ctxOpenedAt = Date.now();
     const hasFile = !!book.filePath;
-    const inApp = hasFile && prefs.openWith !== "system" && window.BookReader.canRead(book.format);
+    const inApp = hasFile && prefs.openWith !== "system" && (isAudio(book) || window.BookReader.canRead(book.format));
     const hasCover = !book.hideCover && !!(coverUrls.get(book.id) || book.cover || book.isbn);
     const items = [
-      hasFile && { act: "open", label: inApp ? "📖 Read" : "Open file" },
+      hasFile && { act: "open", label: inApp ? (isAudio(book) ? (window.AudioPlayer.currentBookId() === book.id ? "🎧 Playing — show player" : "🎧 Listen") : "📖 Read") : "Open file" },
+      hasFile && isAudio(book) && inApp && window.BookReader.getProgress(book.id) && { act: "restart", label: "⏮ Listen from the beginning" },
       { act: "edit", label: "✏️ Edit details…" },
       desktop && { act: "ai", label: "✨ Sort with AI…" },
       desktopLocation(book) && { act: "show", label: "📂 Show in folder" },
@@ -631,6 +691,7 @@
     if (!book) return;
     switch (act) {
       case "open": openBook(book); break;
+      case "restart": listen(book, { fromStart: true }); break;
       case "edit": openDialog(book); break;
       case "show": {
         const loc = desktopLocation(book);
@@ -723,7 +784,8 @@
   }
   async function importFile(file) {
     try {
-      const text = await file.text();
+      // Not just UTF-8: a CSV saved by Excel in Russian Windows is Windows-1251.
+      const text = L.decodeText(new Uint8Array(await file.arrayBuffer()));
       let incoming;
       if (/\.json$/i.test(file.name) || /^\s*[[{]/.test(text)) {
         const data = JSON.parse(text);
@@ -960,10 +1022,12 @@
     for (const file of Array.from(fileList || [])) {
       const rel = file.webkitRelativePath || file.name;
       const parts = rel.split("/");
-      if (parts.slice(0, -1).some((d) => S.SKIP_DIRS.test(d)) || !S.isEbookFile(file.name)) continue;
+      if (parts.slice(0, -1).some((d) => S.SKIP_DIRS.test(d))) continue;
+      const image = S.isImageFile(file.name);
+      if (!image && !S.isLibraryFile(file.name)) continue;
       const root = parts.length > 1 ? parts.shift() : "Added files";
       if (!groups.has(root)) groups.set(root, []);
-      groups.get(root).push({ file, relPath: parts.join("/") });
+      groups.get(root).push({ file, relPath: parts.join("/"), image });
     }
     return Array.from(groups, ([name, files]) => ({ kind: "files", name, files }));
   }
@@ -972,8 +1036,8 @@
     for await (const [name, h] of dir.entries()) {
       if (h.kind === "directory") {
         if (!S.SKIP_DIRS.test(name)) yield* walkHandle(h, prefix + name + "/");
-      } else if (S.isEbookFile(name)) {
-        yield { relPath: prefix + name, getFile: () => h.getFile() };
+      } else if (S.isLibraryFile(name) || S.isImageFile(name)) {
+        yield { relPath: prefix + name, image: S.isImageFile(name), getFile: () => h.getFile() };
       }
     }
   }
@@ -985,8 +1049,8 @@
       for (const e of batch) {
         if (e.isDirectory) {
           if (!S.SKIP_DIRS.test(e.name)) yield* walkEntry(e, prefix + e.name + "/");
-        } else if (S.isEbookFile(e.name)) {
-          yield { relPath: prefix + e.name, getFile: () => new Promise((res, rej) => e.file(res, rej)) };
+        } else if (S.isLibraryFile(e.name) || S.isImageFile(e.name)) {
+          yield { relPath: prefix + e.name, image: S.isImageFile(e.name), getFile: () => new Promise((res, rej) => e.file(res, rej)) };
         }
       }
     }
@@ -994,13 +1058,13 @@
   async function* walkSource(src) {
     if (src.kind === "desktop") {
       for (const f of await desktop.scanFolder(src.root)) {
-        yield { relPath: f.relPath, getFile: async () => new DesktopFile(src.root, f.relPath, f.size) };
+        yield { relPath: f.relPath, image: !!f.image, getFile: async () => new DesktopFile(src.root, f.relPath, f.size) };
       }
       return;
     }
     if (src.kind === "handle") yield* walkHandle(src.handle, "");
     else if (src.kind === "entry") yield* walkEntry(src.entry, "");
-    else for (const f of src.files) yield { relPath: f.relPath, getFile: async () => f.file };
+    else for (const f of src.files) yield { relPath: f.relPath, image: !!f.image, getFile: async () => f.file };
   }
 
   const samePath = (a, b) => a && b && (desktop && desktop.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
@@ -1061,14 +1125,18 @@
     const newIds = [];
     let added = 0, linked = 0, already = 0;
     const unreachable = skipped.slice(); // folders the caller already knew it couldn't reach
-    const knownPaths = new Set(books.filter((b) => b.filePath).map((b) => b.filePath));
+    const knownPaths = new Set(books.flatMap(bookPaths));
     for (const src of sources) {
       if (job.cancelled) break;
       const folder = await folderFor(src.name, src.kind === "handle" ? src.handle : null, src.kind === "desktop" ? src.root : null);
       showProgress(`Scanning “${folder.name}”…`, null);
+      // Audio files are collected first: the tracks of one audiobook become one book.
+      const audioItems = [], imageItems = [];
       try {
       for await (const item of walkSource(src)) {
         if (job.cancelled) break;
+        if (item.image) { if (imageItems.length < 20000) imageItems.push(item); continue; }
+        if (S.isAudioFile(item.relPath)) { audioItems.push(item); continue; }
         const filePath = folder.name + "/" + item.relPath;
         if (knownPaths.has(filePath)) { already++; continue; }
         let file;
@@ -1108,6 +1176,12 @@
         if (added % 20 === 0) { scheduleSave(); scheduleRender(); }
         showProgress(`Scanning “${folder.name}”… ${added} new book${added === 1 ? "" : "s"}`, null);
       }
+      if (audioItems.length && !job.cancelled) {
+        const r = await importAudiobooks(folder, audioItems, imageItems, knownPaths, job, newIds, added);
+        added += r.added;
+        already += r.already;
+        linked += r.extended;
+      }
       } catch {
         unreachable.push(folder.name); // e.g. a network drive that's offline: carry on with the other folders
         continue;
@@ -1119,13 +1193,105 @@
     save();
     render();
     const parts = [`${added} new book${added === 1 ? "" : "s"} added`];
-    if (linked) parts.push(`${linked} linked to books already in your library`);
+    if (linked) parts.push(`${linked} linked to or added to books already in your library`);
     if (already) parts.push(`${already} already imported`);
     if (unreachable.length) parts.push(`couldn't reach ${unreachable.map((n) => `“${n}”`).join(", ")}`);
     toast(parts.join(", ") + ".");
     currentJob = null;
     if (newIds.length && prefs.autoLookup && !job.cancelled) await runLookups(newIds);
     else { clearPending(newIds); hideProgress(); }
+  }
+
+  /**
+   * Turn a folder's audio files into audiobooks: tags (title, author, narrator, chapters…) are read
+   * from every new file, then the files are grouped — one book per folder of tracks (CD 1 / CD 2
+   * folders included) or per single-file book (M4B). New tracks in a folder that's already a book
+   * are added to that book.
+   */
+  async function importAudiobooks(folder, audioItems, imageItems, knownPaths, job, newIds, addedSoFar) {
+    const prefix = folder.name + "/";
+    let added = 0, extended = 0;
+    const fresh = audioItems.filter((it) => !knownPaths.has(prefix + it.relPath));
+    const alreadyBooks = new Set();
+    for (const it of audioItems) {
+      if (!knownPaths.has(prefix + it.relPath)) continue;
+      const b = books.find((x) => bookPaths(x).includes(prefix + it.relPath));
+      if (b) alreadyBooks.add(b.id);
+    }
+    const files = [];
+    let n = 0;
+    for (const it of fresh) {
+      if (job.cancelled) return { added, already: alreadyBooks.size, extended };
+      showProgress(`Reading audiobook tags… ${++n}/${fresh.length} (${addedSoFar} new so far)`, n / fresh.length);
+      let file;
+      try { file = await it.getFile(); } catch { continue; }
+      sessionFiles.set(prefix + it.relPath, file);
+      let tags = {};
+      try { tags = await withTimeout(A.readAudioMetadata(file, S.extOf(it.relPath)), 20000); } catch { /* untagged or unreadable: names are used */ }
+      files.push({ relPath: it.relPath, size: file.size, tags, file });
+    }
+    const plan = S.planAudiobooks(files, { images: imageItems.map((i) => i.relPath), rootName: folder.name });
+    const byPath = new Map(files.map((f) => [f.relPath, f]));
+    for (const pb of plan) {
+      if (job.cancelled) break;
+      const paths = pb.paths.map((p) => prefix + p);
+      paths.forEach((p) => knownPaths.add(p));
+      // More tracks for an audiobook that's already in the library (same book folder)?
+      const dir = S.bookDirOf(pb.paths[0]);
+      const host = books.find((b) => isAudio(b) && b.folderId === folder.id && b.tracks.length > 1 &&
+        S.bookDirOf(b.filePath.slice(prefix.length)) === dir && (!pb.fromTags || normKey(b.title) === normKey(pb.title)));
+      if (host) {
+        const tracks = host.tracks.concat(paths.map((p, i) => ({ path: p, title: pb.trackTitles[i], duration: pb.trackDurations[i] })))
+          .sort((a, b) => S.naturalCompare(a.path, b.path));
+        const idx = books.indexOf(host);
+        books[idx] = L.normalizeBook({ tracks, filePath: tracks[0].path, duration: tracks.reduce((t, x) => t + (x.duration || 0), 0), fileSize: (host.fileSize || 0) + pb.size }, host);
+        extended++;
+        continue;
+      }
+      const multi = paths.length > 1;
+      const book = L.normalizeBook({
+        media: "audio",
+        format: pb.format,
+        filePath: paths[0],
+        folderId: folder.id,
+        fileSize: pb.size,
+        title: pb.title,
+        author: pb.author,
+        narrator: pb.narrator,
+        year: pb.year,
+        publisher: pb.publisher,
+        genre: pb.genre || S.classifyGenre(pb.subjects).genre,
+        duration: pb.duration,
+        tracks: multi ? paths.map((p, i) => ({ path: p, title: pb.trackTitles[i], duration: pb.trackDurations[i] })) : [],
+        chapters: multi ? [] : pb.chapters,
+        status: "to-read",
+        lookup: prefs.autoLookup ? "pending" : "",
+        metaSource: pb.fromTags ? "file" : "filename",
+      });
+      books.push(book);
+      newIds.push(book.id);
+      added++;
+      // Cover: a picture in the book's folder (cover.jpg…), else the picture inside the first file.
+      let cover = null;
+      const img = pb.image && imageItems.find((i) => i.relPath === pb.image);
+      if (img) {
+        try {
+          const f = await img.getFile();
+          const ext = S.extOf(img.relPath);
+          cover = new Blob([await f.arrayBuffer()], { type: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : ext === "bmp" ? "image/bmp" : "image/jpeg" });
+        } catch { /* unreadable picture */ }
+      }
+      if (!cover) {
+        const first = byPath.get(pb.paths[0]);
+        try {
+          const meta = first && (await withTimeout(A.readAudioMetadata(first.file, S.extOf(first.relPath), { withCover: true }), 20000));
+          if (meta && meta.cover) cover = new Blob([meta.cover.bytes], { type: meta.cover.type });
+        } catch { /* no picture */ }
+      }
+      if (cover) await storeCover(book.id, cover);
+      if (added % 10 === 0) { scheduleSave(); scheduleRender(); }
+    }
+    return { added, already: alreadyBooks.size, extended };
   }
 
   function clearPending(ids) {
@@ -1181,16 +1347,18 @@
     const folderGenre = book.filePath ? S.parseFilename(book.filePath).genreHint : "";
     const online = S.classifyGenre(m.subjects);
     // Title/author read from the book file win when "Use the title and cover from the book file" is on.
-    const keepFile = prefs.preferFileData && book.metaSource === "file";
+    // A Russian (Cyrillic) title never gets replaced by a match in another script (a translation).
+    const otherScript = L.scriptOf(book.title) === "cyrillic" && L.scriptOf(m.title) !== "cyrillic";
+    const keepFile = (prefs.preferFileData && book.metaSource === "file") || otherScript;
     return L.normalizeBook({
       lookup: "matched",
-      metaSource: keepFile ? "file" : m.source,
+      metaSource: keepFile ? book.metaSource || "file" : m.source,
       title: keepFile ? book.title : m.title || book.title,
       author: keepFile && book.author ? book.author : m.author || book.author,
       cover: book.hideCover ? "" : book.cover || m.cover,
-      isbn: book.isbn || m.isbn,
+      isbn: book.isbn || (otherScript ? "" : m.isbn),
       year: m.year || book.year,
-      pages: book.pages || m.pages,
+      pages: isAudio(book) ? book.pages : book.pages || m.pages,
       publisher: book.publisher || m.publisher,
       genre: folderGenre || (online.genre && (online.strong || !book.genre) ? online.genre : book.genre),
     }, book);
@@ -1306,6 +1474,7 @@
     const backupBooks = books, backupFolders = folders;
     books = books.filter((b) => b.folderId !== folder.id);
     folders = folders.filter((f) => f.id !== folder.id);
+    if (affected.some((b) => b.id === window.AudioPlayer.currentBookId())) window.AudioPlayer.close();
     cleanupRemoved(affected.map((b) => b.id));
     save();
     render();
@@ -1321,33 +1490,34 @@
   }
 
   // ---------- Opening files ----------
-  function desktopLocation(book) {
+  function desktopLocation(book, filePath = book.filePath) {
     const folder = desktop && folders.find((f) => f.id === book.folderId);
-    if (!folder || !folderPath(folder) || !book.filePath.startsWith(folder.name + "/")) return null;
-    return { root: folderPath(folder), relPath: book.filePath.slice(folder.name.length + 1) };
+    if (!folder || !folderPath(folder) || !filePath || !filePath.startsWith(folder.name + "/")) return null;
+    return { root: folderPath(folder), relPath: filePath.slice(folder.name.length + 1) };
   }
 
-  /** Get a readable File-like object for a book's file, or null if it can't be reached now. */
-  async function getBookFile(book) {
-    const copy = localCopy(book);
+  /** Get a readable File-like object for a book's file (or one track of an audiobook), or null if it can't be reached now. */
+  async function getBookFile(book, index = 0) {
+    const filePath = bookPaths(book)[index] || book.filePath;
+    const copy = localCopyAt(book, index);
     if (copy) {
       const size = await desktop.fileSize(copy.root, copy.relPath).catch(() => null);
       if (size != null) return new DesktopFile(copy.root, copy.relPath, size);
       delete downloads[book.id];
       saveDownloads();
     }
-    const loc = desktopLocation(book);
+    const loc = desktopLocation(book, filePath);
     if (loc) {
       const size = await desktop.fileSize(loc.root, loc.relPath).catch(() => null);
       return size == null ? null : new DesktopFile(loc.root, loc.relPath, size);
     }
-    const file = sessionFiles.get(book.filePath);
+    const file = sessionFiles.get(filePath);
     if (file) return file;
     try {
       if (book.folderId) {
         const handle = await handleGet(book.folderId);
         if (handle && (await ensurePermission(handle))) {
-          const parts = book.filePath.split("/").slice(1);
+          const parts = filePath.split("/").slice(1);
           const name = parts.pop();
           let dir = handle;
           for (const p of parts) dir = await dir.getDirectoryHandle(p);
@@ -1393,9 +1563,10 @@
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
-  /** Read a book in the built-in reader. */
+  /** Read a book in the built-in reader (audiobooks: listen in the player). */
   async function readBook(book) {
     if (!book || !book.filePath) return;
+    if (isAudio(book)) { listen(book); return; }
     if (!window.BookReader.canRead(book.format)) { openBookFile(book); return; }
     const file = await getBookFile(book);
     if (!file) { toast(FILE_UNREACHABLE); return; }
@@ -1407,8 +1578,80 @@
   }
   /** Open a book the way Settings → "When I open a book" says. */
   function openBook(book) {
+    if (isAudio(book)) { if (prefs.openWith === "system") openBookFile(book); else listen(book); return; }
     if (prefs.openWith === "system" || !window.BookReader.canRead(book.format)) openBookFile(book);
     else readBook(book);
+  }
+
+  // ---------- Listening to audiobooks ----------
+  /** A URL the player can stream one track from: bookmedia:// on the desktop (no size limit,
+   * seeking reads only what's needed), a blob: URL of the picked file in the browser. */
+  async function trackUrl(book, index) {
+    const where = [localCopyAt(book, index), desktopLocation(book, bookPaths(book)[index])].filter(Boolean);
+    for (const loc of where) {
+      if ((await desktop.fileSize(loc.root, loc.relPath).catch(() => null)) != null) return desktop.mediaUrl(loc.root, loc.relPath);
+    }
+    if (desktop && where.length) return null;
+    const file = await getBookFile(book, index);
+    return file && !(file instanceof DesktopFile) ? URL.createObjectURL(file) : null;
+  }
+  async function listen(book, { fromStart = false } = {}) {
+    if (!book || !book.filePath) return;
+    if (fromStart) {
+      if (window.AudioPlayer.currentBookId() === book.id) window.AudioPlayer.close();
+      window.BookReader.forgetProgress(book.id);
+    }
+    if (window.AudioPlayer.currentBookId() === book.id) { window.AudioPlayer.open(book, []); return; }
+    const first = await trackUrl(book, 0).catch(() => null);
+    if (!first) { toast(FILE_UNREACHABLE); return; }
+    if (first.startsWith("blob:")) URL.revokeObjectURL(first);
+    if (dialog.open) dialog.close();
+    const paths = bookPaths(book);
+    const tracks = paths.map((p, i) => ({
+      title: book.tracks[i] ? book.tracks[i].title : book.title,
+      duration: book.tracks[i] ? book.tracks[i].duration : book.duration || 0,
+      format: S.extOf(p),
+      getUrl: () => trackUrl(book, i),
+    }));
+    const online = book.cover || (book.isbn ? `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(book.isbn)}-M.jpg?default=false` : "");
+    const cover = book.hideCover ? "" : coverUrls.get(book.id) || online;
+    let lastPercent = -1;
+    await window.AudioPlayer.open(book, tracks, {
+      cover,
+      release: (url) => { if (url.startsWith("blob:")) URL.revokeObjectURL(url); },
+      onOpenExternal: desktopLocation(book) || localCopy(book) ? () => openBookFile(book) : null,
+      onShowBook: () => {
+        const b = books.find((x) => x.id === book.id);
+        if (!b) return;
+        const card = document.querySelector(`.book[data-id="${CSS.escape(b.id)}"]`);
+        if (card) { card.scrollIntoView({ block: "center", behavior: "smooth" }); card.focus({ preventScroll: true }); }
+        else openDialog(b);
+      },
+      onProgress: (percent) => { if (percent !== lastPercent) { lastPercent = percent; scheduleRender(); } },
+      onDurations: (durations) => {
+        const idx = books.findIndex((x) => x.id === book.id);
+        if (idx < 0) return;
+        const b = books[idx];
+        const total = durations.reduce((a, d) => a + d, 0);
+        const patch = { duration: Math.round(total) };
+        if (b.tracks.length === durations.length) patch.tracks = b.tracks.map((t, i) => ({ ...t, duration: durations[i] }));
+        if (Math.abs((b.duration || 0) - total) > 2) { books[idx] = L.normalizeBook(patch, b); scheduleSave(); scheduleRender(); }
+      },
+      onFinished: () => {
+        const idx = books.findIndex((x) => x.id === book.id);
+        if (idx < 0 || books[idx].status === "read") return;
+        const before = books[idx].status;
+        books[idx] = L.normalizeBook({ status: "read" }, books[idx]);
+        save();
+        render();
+        toast(`Finished “${book.title}” — marked as read.`, {
+          label: "Undo",
+          run: () => { const j = books.findIndex((x) => x.id === book.id); if (j >= 0) { books[j] = L.normalizeBook({ status: before }, books[j]); save(); render(); } },
+        });
+      },
+      onClose: () => scheduleRender(),
+    });
+    scheduleRender();
   }
 
   // ---------- Read titles & covers from book files (for books already in the library) ----------
@@ -1432,6 +1675,14 @@
       if (idx < 0) continue;
       const cur = books[idx];
       const patch = {};
+      if (isAudio(cur)) {
+        // A book of many tracks: the first track's tags describe the album, not the whole book's title.
+        if (!cur.narrator && meta.narrator) patch.narrator = meta.narrator;
+        if (cur.tracks.length <= 1) {
+          if (meta.duration && !cur.duration) patch.duration = meta.duration;
+          if (meta.chapters && meta.chapters.length > 1 && !cur.chapters.length) patch.chapters = meta.chapters;
+        } else meta.fromFile = false;
+      }
       if (meta.fromFile && prefs.preferFileData) {
         if (meta.title !== cur.title) patch.title = meta.title;
         if (meta.author && meta.author !== cur.author) patch.author = meta.author;
@@ -1769,8 +2020,10 @@
     showProgress(`Downloading “${book.title}”…`, 0);
     $("#progress-cancel").hidden = true;
     try {
-      const res = await desktop.downloadBook(loc.root, loc.relPath, book.id);
-      downloads[book.id] = { root: res.root, relPath: res.relPath };
+      const paths = bookPaths(book);
+      const rels = paths.map((p) => desktopLocation(book, p)).filter(Boolean).map((l) => l.relPath);
+      const res = await desktop.downloadBook(loc.root, paths.length > 1 ? rels : loc.relPath, book.id);
+      downloads[book.id] = res.files ? { root: res.root, relPath: res.relPath, folder: res.folder, files: res.files } : { root: res.root, relPath: res.relPath };
       saveDownloads();
       toast(`“${book.title}” is now on this PC.`, { label: "Show", run: () => desktop.showInFolder(res.root, res.relPath) });
     } catch (err) {
@@ -1784,7 +2037,8 @@
   async function removeDownload(book) {
     const copy = localCopy(book);
     if (!copy) return;
-    const err = copy.root === syncCfg.downloadDir ? await desktop.removeDownload(copy.relPath) : "";
+    if (window.AudioPlayer.currentBookId() === book.id) window.AudioPlayer.close();
+    const err = copy.root === syncCfg.downloadDir ? await desktop.removeDownload(copy.relPath, copy.folder || "") : "";
     delete downloads[book.id];
     saveDownloads();
     render();
@@ -2324,13 +2578,13 @@
         for (const dir of info.filter((x) => x.isDir)) sources.push({ kind: "desktop", root: dir.path, name: dir.name });
         for (const f of files) {
           if (f && !info.some((x) => x.isDir && x.path === desktop.pathForFile(f))) {
-            if (S.isEbookFile(f.name)) loose.push({ file: f, relPath: f.name });
+            if (S.isLibraryFile(f.name)) loose.push({ file: f, relPath: f.name });
             else if (/\.(json|csv)$/i.test(f.name)) importFile(f);
           }
         }
         if (loose.length) sources.push({ kind: "files", name: "Added files", files: loose });
         if (sources.length) enqueueImport(sources);
-        else if (!files.some((f) => f && /\.(json|csv)$/i.test(f.name))) toast("No folders or ebook files found in what you dropped.");
+        else if (!files.some((f) => f && /\.(json|csv)$/i.test(f.name))) toast("No folders, ebooks or audiobooks found in what you dropped.");
         return;
       }
       for (let k = 0; k < items.length; k++) {
@@ -2338,12 +2592,12 @@
         if (h && h.kind === "directory") { sources.push({ kind: "handle", handle: h, name: h.name }); continue; }
         if (entries[k] && entries[k].isDirectory) { sources.push({ kind: "entry", entry: entries[k], name: entries[k].name }); continue; }
         const f = files[k];
-        if (f && S.isEbookFile(f.name)) loose.push({ file: f, relPath: f.name });
+        if (f && S.isLibraryFile(f.name)) loose.push({ file: f, relPath: f.name });
         else if (f && /\.(json|csv)$/i.test(f.name)) importFile(f);
       }
       if (loose.length) sources.push({ kind: "files", name: "Added files", files: loose });
       if (sources.length) enqueueImport(sources);
-      else if (!files.some((f) => f && /\.(json|csv)$/i.test(f.name))) toast("No folders or ebook files found in what you dropped.");
+      else if (!files.some((f) => f && /\.(json|csv)$/i.test(f.name))) toast("No folders, ebooks or audiobooks found in what you dropped.");
     });
   }
 
@@ -2361,7 +2615,7 @@
       const sources = sourcesFromFileList(e.target.files);
       e.target.value = "";
       if (sources.length) enqueueImport(sources);
-      else toast("No ebook files found in that folder.");
+      else toast("No ebooks or audiobooks found in that folder.");
     });
     $("#folders").addEventListener("click", onFoldersClick);
     $("#progress-cancel").addEventListener("click", () => { if (currentJob) currentJob.cancelled = true; });
@@ -2388,9 +2642,10 @@
       $(sel).addEventListener("change", (e) => { prefs[key] = key === "minRating" ? Number(e.target.value) : e.target.value; savePrefs(); renderBooks(); });
     }
     $("#filter-folder").addEventListener("change", (e) => { prefs.folderId = e.target.value; savePrefs(); render(); });
+    $("#filter-media").addEventListener("change", (e) => { prefs.media = e.target.value; savePrefs(); renderBooks(); });
     $("#filter-unmatched").addEventListener("change", (e) => { prefs.unmatched = e.target.checked; savePrefs(); render(); });
     const resetFilters = () => {
-      Object.assign(prefs, { status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false });
+      Object.assign(prefs, { status: "all", genre: "", shelf: "", tag: "", minRating: 0, folderId: "", unmatched: false, media: "" });
       query = ""; $("#search").value = "";
       savePrefs(); render();
     };
@@ -2531,6 +2786,7 @@
     }).catch(() => {});
   }
 
+  if (repairedOnLoad) saveLocal();
   applyTheme();
   bindContextMenu();
   bindCoverEditor();

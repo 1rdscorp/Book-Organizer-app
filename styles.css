@@ -220,9 +220,13 @@ input:user-invalid, input.invalid { border-color: var(--danger); }
   .filters h2, .status-tabs, #btn-reset { grid-column: 1 / -1; }
   .status-tabs { grid-template-columns: repeat(4, 1fr); }
 }
-@media (max-width: 600px) {
+/* The search box gets its own row before the buttons run out of space. */
+@media (max-width: 1000px) {
   .topbar { flex-wrap: wrap; padding: 10px 16px; gap: 10px; }
   .search { order: 3; flex-basis: 100%; max-width: none; }
+  .topbar-actions { flex-wrap: wrap; justify-content: flex-end; }
+}
+@media (max-width: 600px) {
   .books.grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
   .form-grid { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }
@@ -559,3 +563,74 @@ html:not(.is-desktop) .ai-only { display: none !important; }
 .ai-summary { margin: 0 0 6px; }
 .ai-error { color: var(--danger); font-size: 13px; margin: 0 0 8px; }
 .ai-key-row > .btn { align-self: flex-end; flex: none; }
+
+/* ---------- Audiobook player (docked at the bottom) ---------- */
+.player {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 120;
+  background: var(--surface); color: var(--text); border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, .12);
+}
+body.has-player { padding-bottom: 96px; }
+body.has-player .toast { bottom: 108px; }
+body.has-player .progress { bottom: 108px; }
+.player-overall { height: 5px; background: var(--surface-2); cursor: pointer; }
+.player-overall:hover { height: 8px; margin-top: -3px; }
+.player-overall i { display: block; height: 100%; width: 0; background: var(--accent); }
+.player-main {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); align-items: center;
+  gap: 16px; padding: 10px 16px; max-width: 1400px; margin: 0 auto;
+}
+.player-cover { grid-row: 1; width: 56px; height: 56px; object-fit: cover; border-radius: 6px; box-shadow: var(--shadow); }
+.player-main:has(.player-cover:not([hidden])) { grid-template-columns: 56px minmax(0, 1fr) auto minmax(max-content, 1fr); }
+.player-info { display: flex; flex-direction: column; min-width: 0; }
+.player-title {
+  appearance: none; border: 0; background: none; padding: 0; color: inherit; font: inherit; font-weight: 700;
+  text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.player-title:hover { text-decoration: underline; }
+.player-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-center { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: min(420px, 40vw); }
+.player-controls { display: flex; align-items: center; gap: 6px; }
+.player-controls .btn.icon { padding: 4px 9px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.player-play { width: 44px; height: 44px; border-radius: 50%; padding: 0; font-size: 16px; line-height: 1; }
+.player-seek { display: flex; align-items: center; gap: 8px; width: 100%; }
+.player-seek input[type="range"] { flex: 1; min-width: 0; padding: 0; accent-color: var(--accent); }
+.player-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 52px; }
+.player-time:first-child { text-align: right; }
+.player-extra { display: flex; align-items: center; gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }
+.player-extra select { padding: 5px 8px; font-size: 13px; width: auto; }
+.player-extra select.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.player-volume { display: flex; flex-direction: row; align-items: center; gap: 4px; font-size: 13px; margin: 0; }
+.player-volume input { width: 64px; padding: 0; accent-color: var(--accent); border: 0; background: none; }
+.player-error { margin: 0; padding: 0 16px 10px; color: var(--danger); font-size: 13px; text-align: center; }
+.player-error .btn.link { color: var(--accent); }
+.player-chapters {
+  list-style: none; margin: 0 auto; padding: 0 16px 12px; max-width: 1400px; max-height: min(46vh, 420px);
+  overflow: auto; border-top: 1px solid var(--border);
+}
+.player-chapters li button {
+  display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 8px; width: 100%; align-items: center;
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 7px 8px; border-radius: 6px; cursor: pointer;
+}
+.player-chapters li button:hover { background: var(--surface-2); }
+.player-chapters li.current button { background: var(--surface-2); font-weight: 700; color: var(--accent); }
+.player-chapters .n, .player-chapters .d { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.player-chapters .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1100px) { .player-volume { display: none; } }
+@media (max-width: 900px) {
+  .player-main, .player-main:has(.player-cover:not([hidden])) { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  .player-cover { display: none; }
+  .player-center { grid-column: 1 / -1; grid-row: 2; min-width: 0; width: 100%; }
+  .player-volume { display: none; }
+  body.has-player { padding-bottom: 150px; }
+  body.has-player .toast, body.has-player .progress { bottom: 160px; }
+}
+
+/* Audiobooks in the library */
+.cover .audio-badge {
+  position: absolute; right: 8px; bottom: 8px; z-index: 2; font-size: 11px; font-weight: 700;
+  background: rgba(0, 0, 0, .7); color: #fff; border-radius: 999px; padding: 3px 8px; pointer-events: none;
+}
+.book.playing .cover { outline: 3px solid var(--accent); outline-offset: 2px; }
+.books.list .cover .audio-badge { display: none; }
+.meta-narrator { color: var(--muted); font-size: 13px; }

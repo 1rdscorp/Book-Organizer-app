@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld("desktop", {
   showInFolder: (root, relPath) => ipcRenderer.invoke("show-in-folder", root, relPath),
   forgetFolder: (root) => ipcRenderer.invoke("forget-folder", root),
   fileSize: (root, relPath) => ipcRenderer.invoke("file-size", root, relPath),
+  // A bookmedia:// URL that streams an audio file (with seeking) to the audiobook player.
+  mediaUrl: (root, relPath) => ipcRenderer.invoke("media-url", root, relPath),
   openDataFolder: () => ipcRenderer.invoke("open-data-folder"),
   trashFile: (root, relPath) => ipcRenderer.invoke("trash-file", root, relPath),
   // Cloud sync (library file in a Google Drive folder) and downloads
@@ -27,7 +29,7 @@ contextBridge.exposeInMainWorld("desktop", {
   syncDeleteCover: (id) => ipcRenderer.invoke("sync-delete-cover", id),
   syncOpenFolder: () => ipcRenderer.invoke("sync-open-folder"),
   downloadBook: (root, relPath, bookId) => ipcRenderer.invoke("download-book", root, relPath, bookId),
-  removeDownload: (relPath) => ipcRenderer.invoke("remove-download", relPath),
+  removeDownload: (relPath, folder) => ipcRenderer.invoke("remove-download", relPath, folder),
   chooseDownloadDir: () => ipcRenderer.invoke("choose-download-dir"),
   openDownloadDir: () => ipcRenderer.invoke("open-download-dir"),
   onDownloadProgress: (callback) => {

@@ -291,3 +291,87 @@ test("placeholder titles written by PDF tools are ignored in any language", () =
     assert.equal(S.cleanValue(real), real);
   }
 });
+
+// ---------- Russian titles ----------
+test("Russian file names: author forms, narrator, volumes", () => {
+  let m = S.parseFilename("Аудиокниги/Булгаков М.А. - Мастер и Маргарита (читает Олег Табаков).mp3");
+  assert.equal(m.title, "Мастер и Маргарита");
+  assert.equal(m.author, "М. А. Булгаков");
+  assert.equal(m.narrator, "Олег Табаков");
+  m = S.parseFilename("Книги/Толстой Лев Николаевич - Война и мир. Том 1.fb2");
+  assert.equal(m.title, "Война и мир. Том 1");
+  assert.equal(m.author, "Лев Николаевич Толстой");
+  m = S.parseFilename("Книги/Достоевский, Фёдор - Преступление и наказание.epub");
+  assert.equal(m.title, "Преступление и наказание");
+  assert.equal(m.author, "Фёдор Достоевский");
+});
+
+test("Russian genre names", () => {
+  assert.equal(S.classifyGenre(["Фантастика"]).genre, "Science fiction");
+  assert.equal(S.classifyGenre(["Детектив"]).genre, "Mystery");
+  assert.equal(S.classifyGenre(["Любовный роман"]).genre, "Romance");
+});
+
+test("garbled (Windows-1251 read as Western) file and folder names are repaired", () => {
+  const garbled = new TextDecoder("windows-1252").decode(Uint8Array.from([0xcc, 0xe0, 0xf1, 0xf2, 0xe5, 0xf0, 0x20, 0xe8, 0x20, 0xcc, 0xe0, 0xf0, 0xe3, 0xe0, 0xf0, 0xe8, 0xf2, 0xe0]));
+  assert.equal(S.parseFilename(`Books/${garbled}.epub`).title, "Мастер и Маргарита");
+});
+
+// ---------- Audiobooks ----------
+const tags = (t) => ({ title: "", album: "", artist: "", albumArtist: "", composer: "", narrator: "", year: null, genre: "", track: null, disc: null, comment: "", publisher: "", duration: 0, chapters: [], ...t });
+
+test("planAudiobooks: CD folders of one book become one audiobook, in order", () => {
+  const files = [];
+  for (const d of [2, 1]) for (const t of [2, 1]) {
+    files.push({ relPath: `Толстой Л.Н. - Война и мир/CD${d}/0${t}.mp3`, size: 100, tags: tags({ title: `Глава ${d * 2 + t - 2}`, album: `Война и мир (CD ${d})`, artist: "Лев Толстой", track: t, disc: d, duration: 600, genre: "Аудиокнига" }) });
+  }
+  const books = S.planAudiobooks(files, { images: ["Толстой Л.Н. - Война и мир/cover.jpg", "Толстой Л.Н. - Война и мир/CD1/scan.png"] });
+  assert.equal(books.length, 1);
+  const b = books[0];
+  assert.equal(b.title, "Война и мир");
+  assert.equal(b.author, "Лев Толстой");
+  assert.deepEqual(b.paths, ["CD1/01.mp3", "CD1/02.mp3", "CD2/01.mp3", "CD2/02.mp3"].map((p) => "Толстой Л.Н. - Война и мир/" + p));
+  assert.deepEqual(b.trackTitles, ["Глава 1", "Глава 2", "Глава 3", "Глава 4"]);
+  assert.equal(b.duration, 2400);
+  assert.equal(b.image, "Толстой Л.Н. - Война и мир/cover.jpg");
+  assert.equal(b.genre, "");
+});
+
+test("planAudiobooks: a folder of M4B files is several books; a picture only goes with its own book", () => {
+  const books = S.planAudiobooks([
+    { relPath: "Stephen King/The Stand.m4b", size: 1, tags: tags({ title: "The Stand", album: "The Stand (Unabridged)", artist: "Stephen King", composer: "Grover Gardner", duration: 172800, chapters: [{ start: 0, title: "One" }, { start: 50, title: "Two" }] }) },
+    { relPath: "Stephen King/It.m4b", size: 1, tags: tags({ title: "It", album: "It", artist: "Stephen King", duration: 160000 }) },
+  ], { images: ["Stephen King/It.jpg"] });
+  assert.equal(books.length, 2);
+  const stand = books.find((b) => b.title === "The Stand");
+  assert.equal(stand.narrator, "Grover Gardner");
+  assert.equal(stand.chapters.length, 2);
+  assert.equal(stand.image, "");
+  assert.equal(books.find((b) => b.title === "It").image, "Stephen King/It.jpg");
+});
+
+test("planAudiobooks: untagged chapter files take the folder's name (and its narrator)", () => {
+  const books = S.planAudiobooks(["Chapter 10.mp3", "Chapter 02.mp3", "Chapter 01.mp3"].map((n) => ({
+    relPath: "Misc/Jane Austen - Emma (read by Juliet Stevenson)/" + n, size: 1, tags: tags({ duration: 900 }),
+  })));
+  assert.equal(books.length, 1);
+  assert.equal(books[0].title, "Emma");
+  assert.equal(books[0].author, "Jane Austen");
+  assert.equal(books[0].narrator, "Juliet Stevenson");
+  assert.equal(books[0].fromTags, false);
+  assert.deepEqual(books[0].trackTitles, ["Chapter 01", "Chapter 02", "Chapter 10"]);
+});
+
+test("extractMetadata reads an audiobook file", async () => {
+  const fs = require("node:fs");
+  const bytes = fs.readFileSync(require("node:path").join(__dirname, "fixtures", "audio", "book.m4b"));
+  const m = await S.extractMetadata(new File([bytes], "book.m4b"), "Аудио/book.m4b", { withCover: true });
+  assert.equal(m.title, "Мастер и Маргарита");
+  assert.equal(m.author, "Михаил Булгаков");
+  assert.equal(m.narrator, "Олег Табаков");
+  assert.equal(m.duration, 3);
+  assert.equal(m.chapters.length, 3);
+  assert.equal(m.cover.type, "image/jpeg");
+  assert.ok(m.fromFile);
+  assert.ok(S.isAudioFile("x.M4B") && S.isLibraryFile("a.mp3") && S.isLibraryFile("a.epub") && !S.isLibraryFile("a.jpg"));
+});
