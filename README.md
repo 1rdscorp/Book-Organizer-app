@@ -12,8 +12,11 @@ A lightweight web app for cataloging your personal book collection: printed book
 3. Follow the setup steps. It installs for your user account only (no administrator rights needed) and adds
    Start menu and desktop shortcuts. It appears in *Settings → Apps*, where you can uninstall it.
 
-Prefer not to install anything? Use **`Book-Organizer-Portable-<version>.exe`** instead: it runs directly
-from wherever you put it (e.g. a USB stick).
+Because the app isn't code-signed and each version is new to Microsoft, Microsoft Defender (and browsers
+that use it) can mistake a new download for a threat, usually with a detection name ending in `!ml`
+(a machine-learning guess). You can report it at https://www.microsoft.com/wdsi/filesubmission as
+"incorrectly detected", or check the file at https://www.virustotal.com. There is no portable exe any more:
+self-extracting programs like it were flagged most often.
 
 The desktop app works the same as the web version, with some extras:
 - a menu bar with **File**, **Edit**, **View**, **Settings** and **Help** (e.g. *File → Add Folders…* `Ctrl+O`, *Edit → Find Books…* `Ctrl+F`, *Settings → Preferences…* `Ctrl+,`),
@@ -219,9 +222,9 @@ npm run app
 npm run dist:win
 ```
 
-This writes `dist/Book-Organizer-Setup-<version>.exe` and `dist/Book-Organizer-Portable-<version>.exe`. It needs
-[NSIS](https://nsis.sourceforge.io) (`makensis`) on your PATH: it's preinstalled on GitHub's Windows runners,
-and on Linux you can install it with `apt install nsis`.
+This writes `dist/Book-Organizer-Setup-<version>.exe`. It uses [NSIS](https://nsis.sourceforge.io)
+(`makensis`): an installed one if there is one (on Linux, `apt install nsis`), otherwise the copy
+electron-builder downloads into its cache.
 To publish a release with the installer attached, push a version tag such as `v1.0.0`.
 
 ## Data & privacy
