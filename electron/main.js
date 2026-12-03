@@ -1,9 +1,12 @@
 // Electron main process: hosts the web app in a desktop window and gives it
-// read-only access to the ebook folders the user chooses.
+// read-only access to the book and audiobook folders the user chooses.
 "use strict";
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, protocol, clipboard } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs/promises");
+const fss = require("node:fs");
+const crypto = require("node:crypto");
+const { Readable } = require("node:stream");
 const Scanner = require("../scanner.js");
 const registerSync = require("./sync.js");
 const registerAI = require("./ai.js");
@@ -14,6 +17,12 @@ const MAX_FILES = 100000;
 const MAX_READ = 16 * 1024 * 1024;
 
 if (!app.requestSingleInstanceLock()) app.quit();
+
+// Audiobooks stream from disk through bookmedia:// (with seeking), so hours-long files never
+// have to be loaded into memory. Must be declared before the app is ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: "bookmedia", privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+]);
 
 // ---------- Folders the user has granted (persisted across launches) ----------
 const rootsFile = () => path.join(app.getPath("userData"), "folders.json");
@@ -42,30 +51,94 @@ function resolveInside(root, relPath) {
   const full = path.resolve(base, relPath);
   const rel = path.relative(base, full);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error("Path outside folder");
-  if (!Scanner.isEbookFile(path.basename(full))) throw new Error("Not an ebook file");
+  const name = path.basename(full);
+  // Also the parts of a DjVu book kept as one file per page (shared dictionaries, annotations).
+  if (!Scanner.isLibraryFile(name) && !Scanner.isImageFile(name) && !/\.(iff|djbz|djvi)$/i.test(name)) throw new Error("Not a book file");
   return full;
 }
 
+/**
+ * Every ebook and audio file in a granted folder, plus the pictures (cover.jpg…) that sit with
+ * audiobooks — in an audio folder or right above its "CD 1" / "Disc 2" folders.
+ * Returns [{ relPath, size, image? }].
+ */
 async function scanFolder(root) {
   if (!allowedRoots.has(keyOf(root))) throw new Error("Folder not granted");
   const out = [];
+  const MAX_IMAGES = 12;
   async function walk(dir, prefix) {
     let entries;
-    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return false; }
+    let hasAudio = false, childAudio = false;
+    const images = [];
     for (const e of entries) {
-      if (out.length >= MAX_FILES) return;
+      if (out.length >= MAX_FILES) break;
       if (e.isSymbolicLink()) continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (!Scanner.SKIP_DIRS.test(e.name)) await walk(full, prefix + e.name + "/");
-      } else if (e.isFile() && Scanner.isEbookFile(e.name)) {
+        if (!Scanner.SKIP_DIRS.test(e.name) && (await walk(full, prefix + e.name + "/"))) childAudio = true;
+      } else if (e.isFile() && Scanner.isLibraryFile(e.name)) {
         const st = await fs.stat(full).catch(() => null);
         if (st) out.push({ relPath: prefix + e.name, size: st.size });
+        if (Scanner.isAudioFile(e.name)) hasAudio = true;
+      } else if (e.isFile() && Scanner.isImageFile(e.name)) {
+        images.push(e.name);
       }
     }
+    if (hasAudio || childAudio) {
+      images.sort((a, b) => Number(Scanner.isCoverImageName(b)) - Number(Scanner.isCoverImageName(a)));
+      for (const n of images.slice(0, MAX_IMAGES)) {
+        const st = await fs.stat(path.join(dir, n)).catch(() => null);
+        if (st && st.size > 0 && st.size <= 20 * 1024 * 1024) out.push({ relPath: prefix + n, size: st.size, image: true });
+      }
+    }
+    return hasAudio;
   }
   await walk(path.resolve(root), "");
   return out;
+}
+
+// ---------- Audio streaming ----------
+// The page asks for a URL per audio file (checked against the granted folders); the URL carries a
+// random token, so the page can't name arbitrary files on disk through the protocol.
+const mediaTokens = new Map(); // token -> full path
+const MAX_TOKENS = 5000;
+const MIME = {
+  mp3: "audio/mpeg", m4b: "audio/mp4", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", oga: "audio/ogg",
+  opus: "audio/ogg", flac: "audio/flac", wav: "audio/wav", wma: "audio/x-ms-wma",
+};
+function mediaUrlFor(full) {
+  for (const [t, p] of mediaTokens) if (p === full) return `bookmedia://media/${t}/${encodeURIComponent(path.basename(full))}`;
+  if (mediaTokens.size >= MAX_TOKENS) mediaTokens.delete(mediaTokens.keys().next().value);
+  const token = crypto.randomBytes(16).toString("hex");
+  mediaTokens.set(token, full);
+  return `bookmedia://media/${token}/${encodeURIComponent(path.basename(full))}`;
+}
+async function serveMedia(request) {
+  let url;
+  try { url = new URL(request.url); } catch { return new Response("Bad request", { status: 400 }); }
+  const token = url.pathname.split("/")[1] || "";
+  const full = url.hostname === "media" && mediaTokens.get(token);
+  if (!full) return new Response("Not found", { status: 404 });
+  const st = await fs.stat(full).catch(() => null);
+  if (!st || !st.isFile()) return new Response("Not found", { status: 404 });
+  const size = st.size;
+  const type = MIME[Scanner.extOf(full)] || "application/octet-stream";
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") || "");
+  let start = 0, end = size - 1, status = 200;
+  if (range && (range[1] || range[2])) {
+    if (range[1]) { start = Number(range[1]); if (range[2]) end = Math.min(Number(range[2]), size - 1); }
+    else start = Math.max(0, size - Number(range[2])); // the last N bytes
+    if (start >= size || start > end) {
+      return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+    }
+    status = 206;
+  }
+  const headers = { "Content-Type": type, "Accept-Ranges": "bytes", "Content-Length": String(size ? end - start + 1 : 0), "Cache-Control": "no-store" };
+  if (status === 206) headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+  if (request.method === "HEAD" || !size) return new Response(null, { status, headers });
+  const stream = fss.createReadStream(full, { start, end, highWaterMark: 256 * 1024 });
+  return new Response(Readable.toWeb(stream), { status, headers });
 }
 
 // ---------- IPC ----------
@@ -77,7 +150,7 @@ function registerIpc() {
   ipcMain.handle("pick-folders", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     const res = await dialog.showOpenDialog(win, {
-      title: "Choose folders with your ebooks",
+      title: "Choose folders with your ebooks and audiobooks",
       buttonLabel: "Add folders",
       properties: ["openDirectory", "multiSelections"],
     });
@@ -123,6 +196,12 @@ function registerIpc() {
     try { shell.showItemInFolder(resolveInside(root, relPath)); return ""; } catch (err) { return err.message; }
   });
 
+  ipcMain.handle("media-url", (_e, root, relPath) => {
+    const full = resolveInside(root, relPath);
+    if (!Scanner.isAudioFile(path.basename(full))) throw new Error("Not an audio file");
+    return mediaUrlFor(full);
+  });
+
   ipcMain.handle("file-size", async (_e, root, relPath) => {
     try { return (await fs.stat(resolveInside(root, relPath))).size; } catch { return null; }
   });
@@ -146,6 +225,7 @@ function registerIpc() {
       openWith: pick(state.openWith, ["reader", "system"], "reader"),
       autoLookup: !!state.autoLookup,
       preferFileData: !!state.preferFileData,
+      favorites: !!state.favorites,
     };
     nativeTheme.themeSource = menuState.theme;
     buildMenu();
@@ -183,6 +263,37 @@ function createWindow() {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: "deny" };
   });
+  // Right-click menu for text, like in any Windows app: Cut / Copy / Paste in the fields of the
+  // Add/Edit window, search box and settings, and Copy for text selected anywhere (books included).
+  // The library's own book menu prevents this one (the page handles that right-click itself).
+  win.webContents.on("context-menu", (_e, params) => {
+    const f = params.editFlags || {};
+    const items = [];
+    if (params.isEditable) {
+      items.push(
+        { label: "Undo", role: "undo", enabled: !!f.canUndo },
+        { label: "Redo", role: "redo", enabled: !!f.canRedo },
+        { type: "separator" },
+        { label: "Cut", role: "cut", enabled: !!f.canCut },
+        { label: "Copy", role: "copy", enabled: !!f.canCopy },
+        { label: "Paste", role: "paste", enabled: !!f.canPaste },
+        { label: "Delete", role: "delete", enabled: !!f.canDelete },
+        { type: "separator" },
+        { label: "Select All", role: "selectAll", enabled: !!f.canSelectAll },
+      );
+    } else if (params.selectionText && params.selectionText.trim()) {
+      items.push({ label: "Copy", role: "copy" });
+    }
+    if (params.linkURL && /^https?:\/\//i.test(params.linkURL)) {
+      if (items.length) items.push({ type: "separator" });
+      items.push({ label: "Copy Link Address", click: () => clipboard.writeText(params.linkURL) });
+    }
+    if (params.mediaType === "image" && params.hasImageContents) {
+      if (items.length) items.push({ type: "separator" });
+      items.push({ label: "Copy Picture", click: () => win.webContents.copyImageAt(params.x, params.y) });
+    }
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.webContents.on("will-navigate", (e, url) => {
     if (!url.startsWith("file://")) e.preventDefault();
   });
@@ -192,9 +303,9 @@ function createWindow() {
 }
 
 // ---------- Menu bar ----------
-const GROUPS = [["none", "None"], ["genre", "Genre"], ["author", "Author"], ["folder", "Folder"], ["format", "File type"], ["status", "Status"], ["shelf", "Shelf"], ["decade", "Decade"]];
-const SORTS = [["added", "Recently added"], ["title", "Title"], ["author", "Author (last name)"], ["year", "Year (newest)"], ["rating", "Rating"], ["pages", "Pages"]];
-let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true };
+const GROUPS = [["none", "None"], ["genre", "Genre"], ["author", "Author"], ["folder", "Folder"], ["format", "File type"], ["status", "Status"], ["shelf", "Shelf"], ["decade", "Decade"], ["series", "Series"], ["language", "Language"], ["favorite", "Favorites"]];
+const SORTS = [["added", "Recently added"], ["title", "Title"], ["author", "Author (last name)"], ["year", "Year (newest)"], ["rating", "Rating"], ["pages", "Pages"], ["series", "Series (in order)"]];
+let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true, favorites: false };
 
 function send(cmd, value) {
   const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
@@ -251,6 +362,8 @@ function buildMenu() {
         { label: "Grid", type: "radio", checked: menuState.view === "grid", accelerator: "CmdOrCtrl+1", click: () => send("view", "grid") },
         { label: "List", type: "radio", checked: menuState.view === "list", accelerator: "CmdOrCtrl+2", click: () => send("view", "list") },
         { type: "separator" },
+        { label: "Favorites Only", type: "checkbox", checked: menuState.favorites, accelerator: "CmdOrCtrl+Shift+F", click: (item) => send("favorites", item.checked) },
+        { type: "separator" },
         { label: "Group By", submenu: radio(GROUPS, "group", "group") },
         { label: "Sort By", submenu: radio(SORTS, "sort", "sort") },
         { type: "separator" },
@@ -274,7 +387,7 @@ function buildMenu() {
         {
           label: "Open Books In",
           submenu: [
-            { label: "Book Organizer Reader", type: "radio", checked: menuState.openWith === "reader", click: () => send("open-with", "reader") },
+            { label: "Book Organizer Reader && Player", type: "radio", checked: menuState.openWith === "reader", click: () => send("open-with", "reader") },
             { label: "Default Windows App", type: "radio", checked: menuState.openWith === "system", click: () => send("open-with", "system") },
           ],
         },
@@ -297,10 +410,10 @@ function buildMenu() {
           label: "Keyboard Shortcuts",
           click: () => dialog.showMessageBox({
             type: "info", title: "Keyboard shortcuts", message: "Keyboard shortcuts",
-            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nRight-click a book  Read, edit, remove cover, delete\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library",
+            detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nCtrl+Shift+F  Favorites only\nRight-click a book  Read, favorite, edit, remove cover, delete\nRight-click a text box  Cut, copy, paste\nRight-click the picture in Edit book  Paste or copy a picture\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library\n\nAudiobook player:\nSpace  Play / pause\n← / →  Back 15 s / forward 30 s\nMedia keys on your keyboard work too",
           }),
         },
-        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog and read your books and ebook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla)." }) },
+        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog, read and listen to your books, ebook and audiobook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla).\nDjVu rendering by djvu-rs (MIT)." }) },
       ],
     },
   ];
@@ -315,6 +428,7 @@ app.on("second-instance", () => {
 app.whenReady().then(async () => {
   if (IS_WIN) app.setAppUserModelId("com.bookorganizer.app");
   await loadRoots();
+  protocol.handle("bookmedia", (request) => serveMedia(request).catch(() => new Response("Error", { status: 500 })));
   registerIpc();
   await syncModule.load();
   await aiModule.load();

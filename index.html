@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: blob:; frame-src 'self' about: blob:; connect-src 'self' https://openlibrary.org https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: blob:; media-src 'self' blob: bookmedia:; frame-src 'self' about: blob:; connect-src 'self' https://openlibrary.org https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Book Organizer</title>
   <meta name="description" content="Catalog, search and organize your personal book collection." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📚</text></svg>" />
@@ -14,12 +14,12 @@
     <h1 class="brand"><span aria-hidden="true">📚</span> Book Organizer</h1>
     <button type="button" id="sync-indicator" class="sync-indicator" hidden title="Cloud sync">☁ Sync</button>
     <div class="search">
-      <input id="search" type="search" placeholder="Search title, author, ISBN, tags, notes…" aria-label="Search books" autocomplete="off" />
+      <input id="search" type="search" placeholder="Search title, author, series, ISBN, tags, notes…" aria-label="Search books" autocomplete="off" />
     </div>
     <div class="topbar-actions">
       <button id="btn-ai" class="btn ai-only" type="button" title="Let AI suggest genres, tags and corrected titles">✨ AI sort</button>
       <button id="btn-rescan-all" class="btn" type="button" title="Look for new books in all your folders (F5)" hidden>⟳ Rescan all folders</button>
-      <button id="btn-folders" class="btn" type="button" title="Import ebook files from folders on your computer">📁 Add folders</button>
+      <button id="btn-folders" class="btn" type="button" title="Import ebooks and audiobooks from folders on your computer">📁 Add folders</button>
       <button id="btn-add" class="btn primary" type="button">+ Add book</button>
       <details class="menu">
         <summary class="btn" aria-label="Import and export">⋯</summary>
@@ -48,6 +48,15 @@
       <section class="filters">
         <h2>Filter</h2>
         <div class="status-tabs" role="radiogroup" aria-label="Reading status" id="status-tabs"></div>
+        <button type="button" id="filter-fav" class="fav-filter" aria-pressed="false">♡ Favorites</button>
+        <label>Type
+          <select id="filter-media">
+            <option value="">All books</option>
+            <option value="ebook">Ebooks</option>
+            <option value="audio">🎧 Audiobooks</option>
+            <option value="physical">Physical books</option>
+          </select>
+        </label>
         <label>Genre <select id="filter-genre"><option value="">All genres</option></select></label>
         <label>Shelf / location <select id="filter-shelf"><option value="">All shelves</option></select></label>
         <label>Tag <select id="filter-tag"><option value="">All tags</option></select></label>
@@ -78,6 +87,9 @@
               <option value="status">Status</option>
               <option value="shelf">Shelf</option>
               <option value="decade">Decade</option>
+              <option value="series">Series</option>
+              <option value="language">Language</option>
+              <option value="favorite">Favorites</option>
             </select>
           </label>
           <label class="inline">Sort
@@ -88,6 +100,7 @@
               <option value="year">Year (newest)</option>
               <option value="rating">Rating</option>
               <option value="pages">Pages</option>
+              <option value="series">Series (in order)</option>
             </select>
           </label>
           <div class="view-toggle" role="group" aria-label="View">
@@ -112,7 +125,7 @@
 
       <div class="dialog-body">
         <div class="cover-edit" id="cover-edit">
-          <div class="cover-preview" id="cover-preview" title="Drop or paste a picture here">
+          <div class="cover-preview" id="cover-preview" title="Drop or paste a picture here, or right-click for more">
             <img id="cover-preview-img" alt="Book picture" hidden />
             <span id="cover-preview-empty">No picture</span>
           </div>
@@ -122,7 +135,7 @@
               <button type="button" class="btn" id="btn-cover-upload">📷 Upload picture…</button>
               <button type="button" class="btn" id="btn-cover-remove">Remove picture</button>
             </div>
-            <p class="hint" id="cover-edit-hint">You can also drag a picture onto this window or paste one (Ctrl+V). JPG, PNG, WebP or GIF.</p>
+            <p class="hint" id="cover-edit-hint">You can also drag a picture onto this window, paste one (Ctrl+V), or right-click the picture. JPG, PNG, WebP or GIF.</p>
           </div>
           <input type="file" id="cover-file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden />
         </div>
@@ -156,11 +169,20 @@
           <label class="span-2">Author(s)
             <input name="author" placeholder="Separate multiple with commas" />
           </label>
+          <div class="span-2 series-row">
+            <label class="grow">Series <input name="series" list="series-list" placeholder="e.g. Discworld" /></label>
+            <label class="series-no">Book # <input name="seriesIndex" type="number" min="0" step="any" placeholder="1" /></label>
+          </div>
+          <label class="span-2" id="narrator-wrap" hidden>Narrator
+            <input name="narrator" placeholder="Who reads the audiobook" />
+          </label>
           <label>Genre <input name="genre" list="genre-list" /></label>
           <label>Shelf / location <input name="shelf" list="shelf-list" placeholder="e.g. Living room, top" /></label>
           <label>Year <input name="year" type="number" step="1" /></label>
-          <label>Pages <input name="pages" type="number" min="0" step="1" /></label>
-          <label class="span-2">Publisher <input name="publisher" /></label>
+          <label id="pages-wrap">Pages <input name="pages" type="number" min="0" step="1" /></label>
+          <label id="length-wrap" hidden>Length <input id="length-display" readonly tabindex="-1" /></label>
+          <label>Publisher <input name="publisher" /></label>
+          <label>Language <input name="language" list="language-list" placeholder="e.g. English" /></label>
           <label>Status
             <select name="status">
               <option value="to-read">To read</option>
@@ -173,11 +195,15 @@
             <div class="stars" id="rating-stars"></div>
             <input type="hidden" name="rating" value="0" />
           </fieldset>
+          <label class="span-2 fav-check"><input type="checkbox" name="favorite" /> <span>♥ In my Favorites</span></label>
           <label class="span-2">Tags <input name="tags" placeholder="Comma separated, e.g. classic, signed, lent to Sam" /></label>
           <label class="span-2">Cover image URL <input name="cover" type="url" placeholder="https://…" /></label>
+          <label class="span-2">Description <textarea name="description" rows="4" placeholder="What the book is about (filled in from the book file or online)"></textarea></label>
           <label class="span-2">Notes <textarea name="notes" rows="3"></textarea></label>
         </div>
         <datalist id="genre-list"></datalist>
+        <datalist id="series-list"></datalist>
+        <datalist id="language-list"></datalist>
         <datalist id="shelf-list"></datalist>
       </div>
 
@@ -197,7 +223,7 @@
   </div>
 
   <div id="drop-overlay" class="drop-overlay" hidden>
-    <div>📁 Drop folders or ebook files to add them</div>
+    <div>📁 Drop folders, ebooks or audiobooks to add them</div>
   </div>
 
   <!-- Built-in book reader -->
@@ -266,8 +292,8 @@
           <legend>Opening books</legend>
           <label>When I open a book
             <select name="openWith">
-              <option value="reader">Read it in Book Organizer (EPUB, PDF, FB2, CBZ)</option>
-              <option value="system">Open it in my default ebook app</option>
+              <option value="reader">Read or listen in Book Organizer (EPUB, PDF, DjVu, FB2, CBZ, audiobooks)</option>
+              <option value="system">Open it in my default ebook or audio app</option>
             </select>
           </label>
           <div class="settings-row">
@@ -327,11 +353,60 @@
   <!-- Right-click menu on books -->
   <div id="ctx-menu" class="ctx-menu" role="menu" aria-label="Book actions" hidden></div>
 
+  <!-- Audiobook player (docked at the bottom while you browse) -->
+  <section id="player" class="player" aria-label="Audiobook player" hidden>
+    <div id="player-overall" class="player-overall" title="Whole book — click to jump"><i></i></div>
+    <div class="player-main">
+      <img id="player-cover" class="player-cover" alt="" hidden />
+      <div class="player-info">
+        <button type="button" id="player-title" class="player-title"></button>
+        <span id="player-sub" class="player-sub"></span>
+        <span id="player-overall-text" class="player-sub"></span>
+      </div>
+      <div class="player-center">
+        <div class="player-controls">
+          <button type="button" id="player-prev" class="btn icon" title="Previous chapter" aria-label="Previous chapter">⏮</button>
+          <button type="button" id="player-back" class="btn icon" title="Back 15 seconds (←)" aria-label="Back 15 seconds">↺15</button>
+          <button type="button" id="player-play" class="btn primary player-play" title="Play (Space)" aria-label="Play">▶</button>
+          <button type="button" id="player-fwd" class="btn icon" title="Forward 30 seconds (→)" aria-label="Forward 30 seconds">30↻</button>
+          <button type="button" id="player-next" class="btn icon" title="Next chapter" aria-label="Next chapter">⏭</button>
+        </div>
+        <div class="player-seek">
+          <span id="player-time" class="player-time">0:00</span>
+          <input id="player-range" type="range" min="0" max="1000" value="0" aria-label="Position in this chapter" />
+          <span id="player-left" class="player-time"></span>
+        </div>
+      </div>
+      <div class="player-extra">
+        <select id="player-speed" aria-label="Playback speed" title="Playback speed"></select>
+        <select id="player-sleep" aria-label="Sleep timer" title="Sleep timer">
+          <option value="">☾ Sleep</option>
+          <option value="5">Stop in 5 min</option>
+          <option value="10">Stop in 10 min</option>
+          <option value="15">Stop in 15 min</option>
+          <option value="30">Stop in 30 min</option>
+          <option value="45">Stop in 45 min</option>
+          <option value="60">Stop in 1 hour</option>
+          <option value="chapter">At end of chapter</option>
+        </select>
+        <label class="player-volume" title="Volume"><span aria-hidden="true">🔊</span><input id="player-volume" type="range" min="0" max="1" step="0.05" aria-label="Volume" /></label>
+        <button type="button" id="player-list" class="btn icon" title="Chapters" aria-label="Chapters" aria-expanded="false" aria-controls="player-chapters">☰</button>
+        <button type="button" id="player-close" class="btn icon" title="Close player" aria-label="Close player">✕</button>
+      </div>
+    </div>
+    <p id="player-error" class="player-error" role="alert" hidden></p>
+    <ol id="player-chapters" class="player-chapters" hidden></ol>
+    <audio id="player-audio" preload="metadata"></audio>
+  </section>
+
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="lib.js"></script>
+  <script src="audiometa.js"></script>
+  <script src="djvu.js"></script>
   <script src="scanner.js"></script>
   <script src="reader.js"></script>
+  <script src="player.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

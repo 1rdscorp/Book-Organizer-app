@@ -109,7 +109,8 @@ test("reads PDF Info dictionary, including UTF-16 hex strings, and rejects junk"
   assert.equal(meta.author, "Douglas R. Hofstadter");
 
   const junk = new Blob(["%PDF-1.4\n<< /Title (Microsoft Word - draft3.docx) /Author (Unknown) >>"]);
-  assert.deepEqual(await S.readPdfMetadata(junk), { title: "", author: "" });
+  const j = await S.readPdfMetadata(junk);
+  assert.deepEqual([j.title, j.author, j.isbn, j.description], ["", "", "", ""]);
 });
 
 test("unreadable files fall back to the file name", async () => {
@@ -171,7 +172,7 @@ test("findBestMatch borrows a cover from Google Books when Open Library has none
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
 
-function makeMobi({ title, authors, isbn, cover }) {
+function makeMobi({ title, authors, isbn, cover, extra = [] }) {
   const enc = new TextEncoder();
   const exthRecs = [];
   const rec = (type, data) => {
@@ -182,6 +183,7 @@ function makeMobi({ title, authors, isbn, cover }) {
   for (const a of authors) rec(100, enc.encode(a));
   if (isbn) rec(104, enc.encode(isbn));
   rec(503, enc.encode(title));
+  for (const [type, text] of extra) rec(type, enc.encode(text));
   const off = Buffer.alloc(4); off.writeUInt32BE(0); rec(201, off);
   const exthBody = Buffer.concat(exthRecs);
   const exth = Buffer.alloc(12); exth.write("EXTH", 0); exth.writeUInt32BE(12 + exthBody.length, 4); exth.writeUInt32BE(exthRecs.length, 8);
@@ -290,4 +292,212 @@ test("placeholder titles written by PDF tools are ignored in any language", () =
   for (const real of ["The Unknown Soldier", "Introduction to Number Theory", "Неизвестный солдат и другие рассказы"]) {
     assert.equal(S.cleanValue(real), real);
   }
+});
+
+// ---------- Russian titles ----------
+test("Russian file names: author forms, narrator, volumes", () => {
+  let m = S.parseFilename("Аудиокниги/Булгаков М.А. - Мастер и Маргарита (читает Олег Табаков).mp3");
+  assert.equal(m.title, "Мастер и Маргарита");
+  assert.equal(m.author, "М. А. Булгаков");
+  assert.equal(m.narrator, "Олег Табаков");
+  m = S.parseFilename("Книги/Толстой Лев Николаевич - Война и мир. Том 1.fb2");
+  assert.equal(m.title, "Война и мир. Том 1");
+  assert.equal(m.author, "Лев Николаевич Толстой");
+  m = S.parseFilename("Книги/Достоевский, Фёдор - Преступление и наказание.epub");
+  assert.equal(m.title, "Преступление и наказание");
+  assert.equal(m.author, "Фёдор Достоевский");
+});
+
+test("Russian genre names", () => {
+  assert.equal(S.classifyGenre(["Фантастика"]).genre, "Science fiction");
+  assert.equal(S.classifyGenre(["Детектив"]).genre, "Mystery");
+  assert.equal(S.classifyGenre(["Любовный роман"]).genre, "Romance");
+});
+
+test("garbled (Windows-1251 read as Western) file and folder names are repaired", () => {
+  const garbled = new TextDecoder("windows-1252").decode(Uint8Array.from([0xcc, 0xe0, 0xf1, 0xf2, 0xe5, 0xf0, 0x20, 0xe8, 0x20, 0xcc, 0xe0, 0xf0, 0xe3, 0xe0, 0xf0, 0xe8, 0xf2, 0xe0]));
+  assert.equal(S.parseFilename(`Books/${garbled}.epub`).title, "Мастер и Маргарита");
+});
+
+// ---------- Audiobooks ----------
+const tags = (t) => ({ title: "", album: "", artist: "", albumArtist: "", composer: "", narrator: "", year: null, genre: "", track: null, disc: null, comment: "", publisher: "", duration: 0, chapters: [], ...t });
+
+test("planAudiobooks: CD folders of one book become one audiobook, in order", () => {
+  const files = [];
+  for (const d of [2, 1]) for (const t of [2, 1]) {
+    files.push({ relPath: `Толстой Л.Н. - Война и мир/CD${d}/0${t}.mp3`, size: 100, tags: tags({ title: `Глава ${d * 2 + t - 2}`, album: `Война и мир (CD ${d})`, artist: "Лев Толстой", track: t, disc: d, duration: 600, genre: "Аудиокнига" }) });
+  }
+  const books = S.planAudiobooks(files, { images: ["Толстой Л.Н. - Война и мир/cover.jpg", "Толстой Л.Н. - Война и мир/CD1/scan.png"] });
+  assert.equal(books.length, 1);
+  const b = books[0];
+  assert.equal(b.title, "Война и мир");
+  assert.equal(b.author, "Лев Толстой");
+  assert.deepEqual(b.paths, ["CD1/01.mp3", "CD1/02.mp3", "CD2/01.mp3", "CD2/02.mp3"].map((p) => "Толстой Л.Н. - Война и мир/" + p));
+  assert.deepEqual(b.trackTitles, ["Глава 1", "Глава 2", "Глава 3", "Глава 4"]);
+  assert.equal(b.duration, 2400);
+  assert.equal(b.image, "Толстой Л.Н. - Война и мир/cover.jpg");
+  assert.equal(b.genre, "");
+});
+
+test("planAudiobooks: a folder of M4B files is several books; a picture only goes with its own book", () => {
+  const books = S.planAudiobooks([
+    { relPath: "Stephen King/The Stand.m4b", size: 1, tags: tags({ title: "The Stand", album: "The Stand (Unabridged)", artist: "Stephen King", composer: "Grover Gardner", duration: 172800, chapters: [{ start: 0, title: "One" }, { start: 50, title: "Two" }] }) },
+    { relPath: "Stephen King/It.m4b", size: 1, tags: tags({ title: "It", album: "It", artist: "Stephen King", duration: 160000 }) },
+  ], { images: ["Stephen King/It.jpg"] });
+  assert.equal(books.length, 2);
+  const stand = books.find((b) => b.title === "The Stand");
+  assert.equal(stand.narrator, "Grover Gardner");
+  assert.equal(stand.chapters.length, 2);
+  assert.equal(stand.image, "");
+  assert.equal(books.find((b) => b.title === "It").image, "Stephen King/It.jpg");
+});
+
+test("planAudiobooks: untagged chapter files take the folder's name (and its narrator)", () => {
+  const books = S.planAudiobooks(["Chapter 10.mp3", "Chapter 02.mp3", "Chapter 01.mp3"].map((n) => ({
+    relPath: "Misc/Jane Austen - Emma (read by Juliet Stevenson)/" + n, size: 1, tags: tags({ duration: 900 }),
+  })));
+  assert.equal(books.length, 1);
+  assert.equal(books[0].title, "Emma");
+  assert.equal(books[0].author, "Jane Austen");
+  assert.equal(books[0].narrator, "Juliet Stevenson");
+  assert.equal(books[0].fromTags, false);
+  assert.deepEqual(books[0].trackTitles, ["Chapter 01", "Chapter 02", "Chapter 10"]);
+});
+
+test("extractMetadata reads an audiobook file", async () => {
+  const fs = require("node:fs");
+  const bytes = fs.readFileSync(require("node:path").join(__dirname, "fixtures", "audio", "book.m4b"));
+  const m = await S.extractMetadata(new File([bytes], "book.m4b"), "Аудио/book.m4b", { withCover: true });
+  assert.equal(m.title, "Мастер и Маргарита");
+  assert.equal(m.author, "Михаил Булгаков");
+  assert.equal(m.narrator, "Олег Табаков");
+  assert.equal(m.duration, 3);
+  assert.equal(m.chapters.length, 3);
+  assert.equal(m.cover.type, "image/jpeg");
+  assert.ok(m.fromFile);
+  assert.ok(S.isAudioFile("x.M4B") && S.isLibraryFile("a.mp3") && S.isLibraryFile("a.epub") && !S.isLibraryFile("a.jpg"));
+});
+
+
+// ---------- Series, descriptions, languages, ISBNs ----------
+test("file names: series and number in many styles", () => {
+  const cases = {
+    "Books/Terry Pratchett - Discworld 03 - Guards! Guards!.epub": ["Guards! Guards!", "Terry Pratchett", "Discworld", 3],
+    "Books/Pratchett, Terry - [Discworld 08] - Guards! Guards!.epub": ["Guards! Guards!", "Terry Pratchett", "Discworld", 8],
+    "Books/Guards! Guards! (Discworld #8) - Terry Pratchett.epub": ["Guards! Guards!", "Terry Pratchett", "Discworld", 8],
+    "Books/Robert Jordan - The Wheel of Time, Book 3 - The Dragon Reborn.epub": ["The Dragon Reborn", "Robert Jordan", "The Wheel of Time", 3],
+    "Books/Asimov/Foundation/02 - Foundation and Empire.epub": ["Foundation and Empire", "", "Foundation", 2],
+    "Книги/Лукьяненко С. - Дозоры 1. Ночной дозор.fb2": ["Ночной дозор", "С. Лукьяненко", "Дозоры", 1],
+    "Books/Ray Bradbury - Fahrenheit 451.epub": ["Fahrenheit 451", "Ray Bradbury", "", null],
+    "Книги/Толстой Лев Николаевич - Война и мир. Том 1.fb2": ["Война и мир. Том 1", "Лев Николаевич Толстой", "", null],
+    "Books/Sci-Fi/05 - Foundation.epub": ["Foundation", "", "", null],
+  };
+  for (const [p, [title, author, series, index]] of Object.entries(cases)) {
+    const m = S.parseFilename(p);
+    assert.deepEqual([m.title, m.author, m.series, m.seriesIndex], [title, author, series, index], p);
+  }
+});
+
+test("EPUB 2: Calibre series, description, language, and an ISBN from the copyright page", async () => {
+  const epub = makeZip({
+    "META-INF/container.xml": `<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+    "OEBPS/content.opf": `<?xml version="1.0"?><package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata>
+      <dc:title>Guards! Guards!</dc:title><dc:creator opf:role="aut">Terry Pratchett</dc:creator>
+      <dc:language>en-GB</dc:language>
+      <dc:description>&lt;p&gt;The Ankh-Morpork City &lt;b&gt;Watch&lt;/b&gt; faces a dragon.&lt;/p&gt;&lt;p&gt;Second paragraph.&lt;/p&gt;</dc:description>
+      <meta name="calibre:series" content="Discworld"/><meta name="calibre:series_index" content="8.0"/>
+      </metadata><manifest><item id="c" href="copyright.xhtml" media-type="application/xhtml+xml"/><item id="t" href="text.xhtml" media-type="application/xhtml+xml"/></manifest>
+      <spine><itemref idref="c"/><itemref idref="t"/></spine></package>`,
+    "OEBPS/copyright.xhtml": `<html><body><p>Copyright © 1989</p><p>ISBN: 978-0-552-13419-4 (pbk)</p></body></html>`,
+    "OEBPS/text.xhtml": `<html><body><p>Chapter one</p></body></html>`,
+  });
+  const m = await S.extractMetadata(new Blob([epub]), "Books/guards.epub");
+  assert.equal(m.title, "Guards! Guards!");
+  assert.equal(m.series, "Discworld");
+  assert.equal(m.seriesIndex, 8);
+  assert.equal(m.language, "en");
+  assert.equal(m.description, "The Ankh-Morpork City Watch faces a dragon.\n\nSecond paragraph.");
+  assert.equal(m.isbn, "9780552134194");
+});
+
+test("EPUB 3: collection, main title, and only real authors", async () => {
+  const epub = makeZip({
+    "META-INF/container.xml": `<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>`,
+    "book.opf": `<package version="3.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata>
+      <dc:title id="sub">A Novel</dc:title><dc:title id="main">The Way of Kings</dc:title>
+      <meta refines="#main" property="title-type">main</meta><meta refines="#sub" property="title-type">subtitle</meta>
+      <dc:creator id="a1">Brandon Sanderson</dc:creator><meta refines="#a1" property="role" scheme="marc:relators">aut</meta>
+      <dc:creator id="a2">Isaac Stewart</dc:creator><meta refines="#a2" property="role" scheme="marc:relators">ill</meta>
+      <meta property="belongs-to-collection" id="c1">The Stormlight Archive</meta>
+      <meta refines="#c1" property="collection-type">series</meta><meta refines="#c1" property="group-position">1</meta>
+      <dc:language>eng</dc:language></metadata><manifest/><spine/></package>`,
+  });
+  const m = await S.extractMetadata(new Blob([epub]), "Books/x.epub");
+  assert.equal(m.title, "The Way of Kings");
+  assert.equal(m.author, "Brandon Sanderson");
+  assert.equal(m.series, "The Stormlight Archive");
+  assert.equal(m.seriesIndex, 1);
+  assert.equal(m.language, "en");
+});
+
+test("FB2: sequence, annotation and language", async () => {
+  const fb2 = `<?xml version="1.0" encoding="utf-8"?><FictionBook><description><title-info>
+    <genre>sf_social</genre><author><first-name>Сергей</first-name><last-name>Лукьяненко</last-name></author>
+    <book-title>Ночной дозор</book-title><annotation><p>Мир Иных.</p><p>Ночной Дозор следит за Тёмными.</p></annotation>
+    <lang>ru</lang><sequence name="Дозоры" number="1"/></title-info></description><body/></FictionBook>`;
+  const m = await S.extractMetadata(new Blob([fb2]), "Книги/x.fb2");
+  assert.equal(m.title, "Ночной дозор");
+  assert.equal(m.series, "Дозоры");
+  assert.equal(m.seriesIndex, 1);
+  assert.equal(m.language, "ru");
+  assert.equal(m.description, "Мир Иных.\n\nНочной Дозор следит за Тёмными.");
+});
+
+test("comics: ComicInfo series, number and summary", async () => {
+  const cbz = makeZip({
+    "ComicInfo.xml": `<ComicInfo><Series>Saga</Series><Number>3</Number><Title>Chapter Three</Title><Writer>Brian K. Vaughan</Writer>
+      <Summary>Alana and Marko keep running with their newborn daughter.</Summary><LanguageISO>en</LanguageISO></ComicInfo>`,
+    "001.jpg": Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]),
+  });
+  const m = await S.extractMetadata(new Blob([cbz]), "Comics/saga3.cbz");
+  assert.equal(m.title, "Chapter Three");
+  assert.equal(m.series, "Saga");
+  assert.equal(m.seriesIndex, 3);
+  assert.equal(m.language, "en");
+  assert.match(m.description, /newborn daughter/);
+});
+
+test("Kindle files: description and language records", async () => {
+  const mobi = makeMobi({ title: "Dune", authors: ["Frank Herbert"], cover: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    extra: [[103, "<p>A desert planet, a noble family and the spice melange.</p>"], [524, "en-US"]] });
+  const m = await S.extractMetadata(mobi, "Books/dune.mobi");
+  assert.equal(m.title, "Dune");
+  assert.equal(m.language, "en");
+  assert.equal(m.description, "A desert planet, a noble family and the spice melange.");
+});
+
+test("PDF: ISBN, subject, keywords and language from the document's metadata", async () => {
+  const pdf = new Blob([`%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Lang (ru-RU) >>\nendobj\n2 0 obj\n<< /Title (Clean Code) /Author (Robert C. Martin) ` +
+    `/Subject (Even bad code can function. But if code isn't clean, it can bring a development organization to its knees.) ` +
+    `/Keywords (programming; software craftsmanship; refactoring) /ISBN (978-0132350884) >>\nendobj\ntrailer\n%%EOF`]);
+  const m = await S.readPdfMetadata(pdf);
+  assert.equal(m.isbn, "9780132350884");
+  assert.equal(m.language, "ru");
+  assert.match(m.description, /^Even bad code/);
+  assert.deepEqual(m.subjects, ["programming", "software craftsmanship", "refactoring"]);
+});
+
+test("findIsbnInText reads copyright pages, not other numbers", () => {
+  assert.equal(S.findIsbnInText("Printed in Russia. ISBN 978-5-17-090456-3 © АСТ, 2015"), "9785170904563");
+  assert.equal(S.findIsbnInText("eISBN: 0-306-40615-2"), "0306406152");
+  assert.equal(S.findIsbnInText("ISBN 978-0-00-000000-1 (invalid) and ISBN-13: 978-0-13-235088-4"), "9780132350884");
+  assert.equal(S.findIsbnInText("Phone 978 555 1234 5678"), "");
+});
+
+test("audiobooks: series from tags, the album or the folder", () => {
+  const t = (x) => ({ title: "", album: "", artist: "", albumArtist: "", composer: "", narrator: "", year: null, genre: "", track: null, disc: null, comment: "", publisher: "", duration: 100, chapters: [], series: "", seriesIndex: null, language: "", description: "", ...x });
+  let [b] = S.planAudiobooks([{ relPath: "A/guards.m4b", size: 1, tags: t({ title: "Guards! Guards!", artist: "Terry Pratchett", series: "Discworld", seriesIndex: 8, language: "en", description: "Dragons over Ankh-Morpork." }) }]);
+  assert.deepEqual([b.title, b.series, b.seriesIndex, b.language, b.description], ["Guards! Guards!", "Discworld", 8, "en", "Dragons over Ankh-Morpork."]);
+  [b] = S.planAudiobooks([{ relPath: "A/x.m4b", size: 1, tags: t({ title: "Guards! Guards! (Discworld #8)", artist: "Terry Pratchett" }) }]);
+  assert.deepEqual([b.title, b.series, b.seriesIndex], ["Guards! Guards!", "Discworld", 8]);
 });

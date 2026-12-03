@@ -55,7 +55,7 @@
         ? 'tags: up to 4 short lowercase tags that help sort the book — for example the series and its number ("discworld #3"), a sub-genre, the setting, or the audience. Return an empty list when unsure; don\'t repeat the genre.'
         : "tags: return an empty list.",
       t.fix
-        ? "title and author: fill these in only when the current title or author looks wrong — for example when it came from a messy file name such as \"dune_frank_herbert_v2\" or is missing — with the book's real title and author. Otherwise return empty strings. If you don't recognize the book, return empty strings rather than guessing."
+        ? "title and author: fill these in only when the current title or author looks wrong — for example when it came from a messy file name such as \"dune_frank_herbert_v2\" or is missing — with the book's real title and author. Keep them in the book's own language and alphabet: a Russian book keeps its Cyrillic title and author name, never a translation or transliteration. Otherwise return empty strings. If you don't recognize the book, return empty strings rather than guessing."
         : "title and author: return empty strings.",
       "confidence: how sure you are about this book overall.",
       "",

@@ -1,4 +1,4 @@
-/* Built-in book reader for EPUB, PDF, FB2 and CBZ files, plus PDF cover/title extraction.
+/* Built-in book reader for EPUB, PDF, FB2, CBZ and DjVu files, plus PDF/DjVu cover extraction.
  * Book content is shown in a sandboxed iframe (no scripts run inside books); resources inside
  * the book are served from blob: URLs. Exposes window.BookReader. */
 (function () {
@@ -32,11 +32,13 @@
     return all[bookId] || null;
   }
   let progressListener = null;
-  function saveProgress(bookId, pos) {
+  /** Remember a position. `silent` saves without announcing a change (frequent audiobook saves
+   * shouldn't trigger a cloud sync each time; the next sync carries them anyway). */
+  function saveProgress(bookId, pos, { silent = false } = {}) {
     const all = readJson(POS_KEY, {});
     all[bookId] = { ...pos, at: new Date().toISOString() };
     writeJson(POS_KEY, all);
-    if (progressListener) progressListener(bookId);
+    if (progressListener && !silent) progressListener(bookId);
   }
   function forgetProgress(bookId) {
     const all = readJson(POS_KEY, {});
@@ -181,6 +183,93 @@
     ctx.restore();
   }
 
+  // ---------- DjVu (pages drawn by djvu-rs, see vendor/djvu) ----------
+  // A tiny wasm module using a SIMD instruction: valid only where WebAssembly SIMD is supported.
+  const SIMD_PROBE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 22, 1, 20, 0, 253, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11]);
+  let djvuReady = null;
+  function base64Bytes(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  function loadDjvu() {
+    if (!djvuReady) {
+      djvuReady = (async () => {
+        let variant = "scalar";
+        try { if (WebAssembly.validate(SIMD_PROBE)) variant = "simd128"; } catch { /* no SIMD */ }
+        await loadScript(`vendor/djvu/djvu_rs_${variant}.js`);
+        await loadScript(`vendor/djvu/djvu_rs_${variant}.wasm.js`);
+        const store = globalThis.__djvuWasm || {};
+        const bytes = base64Bytes(store[variant] || "");
+        delete store[variant]; // keep only the compiled module
+        const lib = globalThis.djvuRs && globalThis.djvuRs[variant];
+        if (!lib || !bytes.length) throw new Error("The DjVu reader is missing from this installation.");
+        await lib.default({ module_or_path: bytes });
+        return lib;
+      })().catch((err) => { djvuReady = null; throw err; });
+    }
+    return djvuReady;
+  }
+  /** Reads byte ranges of the file as the DjVu library asks for them (books are never loaded whole). */
+  function djvuRanges(file) {
+    const CHUNK = 8 * 1024 * 1024;
+    return async (offset, len) => {
+      const out = new Uint8Array(len);
+      const end = Math.min(file.size, offset + len);
+      for (let p = offset; p < end; p += CHUNK) {
+        out.set(new Uint8Array(await file.slice(p, Math.min(end, p + CHUNK)).arrayBuffer()), p - offset);
+      }
+      return out;
+    };
+  }
+  /**
+   * Open a DjVu book: one file (bundled, or a single page), or an index file whose pages are separate
+   * files next to it ("indirect"); `resolveFile(name)` then finds those files.
+   */
+  async function openDjvuDocument(file, resolveFile) {
+    const [lib, structure] = await Promise.all([loadDjvu(), window.DjvuInfo.readStructure(file)]);
+    if (structure.kind === "indirect") {
+      if (!resolveFile) throw new Error("This DjVu book keeps each page in its own file. Add its folder with 📁 Add folders to read it here.");
+      const index = new Uint8Array(await file.arrayBuffer());
+      const doc = lib.WasmLazyIndirectDocument.open(index, async (name) => {
+        const f = await Promise.resolve(resolveFile(String(name))).catch(() => null);
+        return f ? new Uint8Array(await f.arrayBuffer()) : null;
+      });
+      return { doc, structure };
+    }
+    const doc = await lib.WasmLazyDocument.open(file.size, djvuRanges(file));
+    return { doc, structure };
+  }
+  /** Draw a DjVu page into a new canvas about `width` CSS pixels wide. */
+  async function renderDjvuPage(doc, i, width) {
+    const [pw, , pdpi] = await doc.page_info(i);
+    const ratio = window.devicePixelRatio || 1;
+    const dpi = Math.max(8, Math.min(1200, Math.round(((width * ratio) / Math.max(1, pw)) * (pdpi || 300))));
+    const pm = await doc.render_page(i, dpi);
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = pm.width();
+      canvas.height = pm.height();
+      // view() is a window into the library's memory: copy it before anything else runs.
+      canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pm.view()), pm.width(), pm.height()), 0, 0);
+      return canvas;
+    } finally {
+      pm.free();
+    }
+  }
+  /** Page count and the first page as a cover picture. */
+  async function djvuInfo(file, { cover = true, width = 360, resolveFile = null } = {}) {
+    const { doc } = await openDjvuDocument(file, resolveFile);
+    try {
+      const pages = doc.page_count();
+      const blob = cover && pages ? await canvasToBlob(await renderDjvuPage(doc, 0, width / (window.devicePixelRatio || 1))) : null;
+      return { pages, cover: blob };
+    } finally {
+      try { doc.free(); } catch { /* already freed */ }
+    }
+  }
+
   function canvasToBlob(canvas, type = "image/jpeg", quality = 0.85) {
     return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
   }
@@ -207,7 +296,20 @@
         coverBlob = await canvasToBlob(canvas);
         page.cleanup();
       }
-      return { title, author, pages: doc.numPages, cover: coverBlob };
+      // The ISBN printed on the title or copyright page (the first pages) or on the back cover.
+      let isbn = "";
+      const n = doc.numPages;
+      const scan = Array.from(new Set([1, 2, 3, 4, 5, 6, 7, 8, n - 1, n])).filter((p) => p >= 1 && p <= n);
+      for (const p of scan) {
+        try {
+          const page = await doc.getPage(p);
+          const content = await page.getTextContent();
+          page.cleanup();
+          isbn = S.findIsbnInText(content.items.map((i) => i.str + (i.hasEOL ? "\n" : " ")).join(""));
+          if (isbn) break;
+        } catch { /* unreadable page */ }
+      }
+      return { title, author, pages: doc.numPages, cover: coverBlob, isbn };
     } finally {
       destroyPdf(doc);
     }
@@ -239,26 +341,70 @@
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
   }
-  let barTimer = null;
-  /** In full screen the toolbar slides away after a moment and comes back when the mouse moves. */
-  function showBar() {
-    const root = ui().root;
-    root.classList.remove("bar-hidden");
+  // Full screen: the toolbar slides away while you read and comes back only when the pointer
+  // reaches the top edge of the screen (or a finger taps there); it hides again once the pointer
+  // moves back down onto the page. The pointer itself hides when it stops moving.
+  const TOP_EDGE = 6; // px from the top of the screen
+  let barTimer = null, cursorTimer = null;
+  const barEl = () => ui().root.querySelector(".reader-bar");
+  function hideBarSoon(delay) {
     clearTimeout(barTimer);
     if (!isFullscreen()) return;
     barTimer = setTimeout(() => {
-      const bar = root.querySelector(".reader-bar");
-      // Stay visible while the pointer is on the toolbar or someone is using it from the keyboard.
-      if (isFullscreen() && !bar.matches(":hover") && !bar.querySelector(":focus-visible")) root.classList.add("bar-hidden");
-    }, 2500);
+      const bar = barEl();
+      // Not while the pointer is on the toolbar or someone is using it from the keyboard.
+      if (isFullscreen() && !bar.matches(":hover") && !bar.contains(document.activeElement)) ui().root.classList.add("bar-hidden");
+    }, delay);
+  }
+  function showBar() {
+    ui().root.classList.remove("bar-hidden");
+    clearTimeout(barTimer);
+  }
+  /** The pointer moved: `y` is its distance from the top of the screen. */
+  function onPointerAt(y) {
+    const root = ui().root;
+    if (!isFullscreen()) return;
+    root.classList.remove("cursor-idle");
+    clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(() => { if (isFullscreen()) root.classList.add("cursor-idle"); }, 2500);
+    if (root.classList.contains("bar-hidden")) {
+      if (y <= TOP_EDGE) showBar();
+    } else if (y <= barEl().offsetHeight + 12) {
+      clearTimeout(barTimer); // on the toolbar (or just below it): keep it
+    } else {
+      hideBarSoon(600);
+    }
+  }
+  const onMouseMove = (e) => onPointerAt(e.clientY);
+  function onTouch(e) {
+    if (!isFullscreen() || !e.touches || !e.touches[0]) return;
+    const y = e.touches[0].clientY;
+    if (y <= 40) showBar();
+    else if (!barEl().contains(e.target)) hideBarSoon(0);
   }
   function onFullscreenChange() {
     const u = ui();
     const on = isFullscreen();
     u.root.classList.toggle("is-fullscreen", on);
+    u.root.classList.remove("cursor-idle");
     u.fullscreen.textContent = on ? "⛶ Exit full screen" : "⛶ Full screen";
     u.fullscreen.setAttribute("aria-pressed", String(on));
     showBar();
+    let hint = u.root.querySelector(".reader-hint");
+    if (on) {
+      // Show the toolbar for a moment, with a hint where to find it again.
+      hideBarSoon(2500);
+      if (!hint) {
+        hint = document.createElement("div");
+        hint.className = "reader-hint";
+        hint.setAttribute("role", "status");
+        u.root.appendChild(hint);
+      }
+      hint.textContent = "Move the pointer to the top of the screen to show the toolbar · Esc leaves full screen";
+      hint.hidden = false;
+      clearTimeout(hint._timer);
+      hint._timer = setTimeout(() => { hint.hidden = true; }, 3500);
+    } else if (hint) hint.hidden = true;
   }
 
   function setPosition(text) { ui().pos.textContent = text; }
@@ -313,7 +459,11 @@
     });
     u.fullscreen.addEventListener("click", toggleFullscreen);
     document.addEventListener("fullscreenchange", onFullscreenChange);
-    u.root.addEventListener("mousemove", showBar);
+    u.root.addEventListener("mousemove", onMouseMove);
+    u.root.addEventListener("touchstart", onTouch, { passive: true });
+    // Tabbing into the toolbar shows it; leaving it lets it hide again.
+    barEl().addEventListener("focusin", () => { if (isFullscreen()) showBar(); });
+    barEl().addEventListener("focusout", () => hideBarSoon(1500));
     document.addEventListener("keydown", onKey);
   }
 
@@ -334,7 +484,7 @@
     applyChrome();
     u.close.focus();
     const format = (book.format || "").toLowerCase();
-    const builders = { epub: openEpub, pdf: openPdf, fb2: openFb2, cbz: openCbz };
+    const builders = { epub: openEpub, pdf: openPdf, fb2: openFb2, cbz: openCbz, djvu: openDjvu, djv: openDjvu };
     try {
       if (!builders[format]) throw new Error(`The built-in reader can't show ${format.toUpperCase() || "this"} files.`);
       const impl = await builders[format](file, session);
@@ -412,7 +562,9 @@
           else if (onLink) onLink(href, doc);
         });
         doc.addEventListener("keydown", onKey);
-        doc.addEventListener("mousemove", showBar);
+        // Book pages in a frame report the pointer relative to the frame.
+        doc.addEventListener("mousemove", (e) => onPointerAt(frame.getBoundingClientRect().top + e.clientY));
+        doc.addEventListener("touchstart", onTouch, { passive: true });
         if (onScroll) frame.contentWindow.addEventListener("scroll", throttle(onScroll, 400));
         resolve(frame);
       }, { once: true });
@@ -823,6 +975,43 @@
     return view;
   }
 
+  async function openDjvu(file, session) {
+    const { doc, structure } = await openDjvuDocument(file, session.opts.resolveFile);
+    session.cleanups.push(() => { try { doc.free(); } catch { /* already freed */ } });
+    const count = doc.page_count();
+    if (!count) throw new Error("This DjVu file has no pages.");
+    const [w0, h0] = await doc.page_info(0);
+    const view = pagedView(session, {
+      count,
+      aspect: h0 / Math.max(1, w0),
+      kind: "djvu",
+      renderPage: async (i, el, width) => {
+        const canvas = await renderDjvuPage(doc, i, width);
+        canvas.style.width = "100%";
+        // Scanned pages take the reading theme too (sepia paper, or light text on dark).
+        if (settings.theme !== "light") tintScannedPage(canvas, THEMES[settings.theme]);
+        el.dataset.aspect = String(canvas.height / canvas.width);
+        el.dataset.loaded = "1";
+        el.style.height = "auto";
+        el.innerHTML = "";
+        el.appendChild(canvas);
+      },
+    });
+    // The book's bookmarks become the table of contents (pages otherwise, like comics).
+    const toc = structure.outline
+      .map((o) => ({ label: o.title, index: window.DjvuInfo.linkPage(structure, o.url), depth: o.depth }))
+      .filter((t) => t.label && t.index >= 0)
+      .slice(0, 1000);
+    if (toc.length) {
+      setToc(toc, (t) => view.goTo(t.index));
+      session.onPage = (p) => { let k = -1; toc.forEach((t, i) => { if (t.index <= p) k = i; }); markToc(k); };
+    } else if (count <= 2000) {
+      setToc(Array.from({ length: count }, (_, i) => ({ label: `Page ${i + 1}`, index: i })), (t) => view.goTo(t.index));
+      session.onPage = (p) => markToc(p);
+    }
+    return view;
+  }
+
   async function openCbz(file, session) {
     const entries = await S.listComicPages(file);
     if (!entries.length) throw new Error("No pages found in this comic.");
@@ -857,7 +1046,8 @@
     open, close,
     isOpen: () => !!current,
     canRead: (format) => S.READABLE_FORMATS.includes(String(format || "").toLowerCase()),
-    pdfInfo, getSettings, setSettings, getProgress, forgetProgress,
+    pdfInfo, djvuInfo, getSettings, setSettings, getProgress, forgetProgress,
+    setProgress: saveProgress, // also used by the audiobook player
     // Cloud sync: reading positions travel with the library.
     exportProgress: () => readJson(POS_KEY, {}),
     importProgress: (map) => writeJson(POS_KEY, map && typeof map === "object" ? map : {}),

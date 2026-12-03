@@ -192,3 +192,163 @@ test("mergeLibraries converges when two PCs hold different copies with the same 
   assert.equal(L.libraryFingerprint(ab), L.libraryFingerprint(ba));
   assert.equal(L.libraryFingerprint(L.mergeLibraries(ab, b)), L.libraryFingerprint(ab), "merging again changes nothing");
 });
+
+// ---------- Russian text ----------
+/** Bytes of a string in a single-byte code page (inverse of TextDecoder). */
+function encode(s, enc) {
+  const dec = new TextDecoder(enc);
+  const map = new Map();
+  for (let b = 0; b < 256; b++) map.set(dec.decode(Uint8Array.of(b)), b);
+  return Uint8Array.from(Array.from(s, (ch) => { if (!map.has(ch)) throw new Error(`${ch} not in ${enc}`); return map.get(ch); }));
+}
+const latin = (bytes) => new TextDecoder("windows-1252").decode(bytes);
+
+test("decodeLegacy detects Russian code pages and leaves Western text alone", () => {
+  const ru = "Мастер и Маргарита";
+  assert.equal(L.decodeLegacy(encode(ru, "windows-1251")), ru);
+  assert.equal(L.decodeLegacy(encode(ru, "koi8-r")), ru);
+  assert.equal(L.decodeLegacy(encode("Преступление и наказание", "ibm866")), "Преступление и наказание");
+  assert.equal(L.decodeLegacy(new TextEncoder().encode(ru)), ru);
+  assert.equal(L.decodeLegacy(encode("L'été à Paris", "windows-1252")), "L'été à Paris");
+  assert.equal(L.decodeLegacy(encode("Les Misérables", "windows-1252")), "Les Misérables");
+});
+
+test("decodeText honours byte-order marks", () => {
+  assert.equal(L.decodeText(Uint8Array.of(0xef, 0xbb, 0xbf, ...new TextEncoder().encode("Анна Каренина"))), "Анна Каренина");
+  assert.equal(L.decodeText(Uint8Array.of(0xff, 0xfe, 0x10, 0x04, 0x3d, 0x04)), "Ан");
+});
+
+test("repairMojibake fixes Russian titles that were read with the wrong code page", () => {
+  const ru = "Мастер и Маргарита";
+  assert.equal(L.repairMojibake(latin(new TextEncoder().encode(ru))), ru); // UTF-8 shown as Western
+  assert.equal(L.repairMojibake(latin(encode(ru, "windows-1251"))), ru); // "Ìàñòåð è Ìàðãàðèòà"
+  assert.equal(L.repairMojibake(latin(encode(ru, "koi8-r"))), ru);
+  assert.equal(L.repairMojibake(new TextDecoder("windows-1251").decode(new TextEncoder().encode(ru))), ru); // UTF-8 shown as Cyrillic
+  // Copied garbled text loses the invisible characters Windows-1252 has no letter for (the second half of "с").
+  const lossy = latin(new TextEncoder().encode(ru)).replace(/[\u0080-\u009f]/g, "");
+  assert.notEqual(lossy, latin(new TextEncoder().encode(ru)));
+  assert.equal(L.repairMojibake(lossy), ru);
+});
+
+test("repairMojibake leaves correct text untouched", () => {
+  for (const s of ["Мастер и Маргарита", "Война и мир. Том 1", "Les Misérables", "Café Society", "Straße der Ölsardinen",
+    "Æsop's Fables", "naïve", "Pokémon Adventures", "Señor Vivo & the Coca Lord", "Dvořák", "Москва—Петушки", "Ёжик в тумане"]) {
+    assert.equal(L.repairMojibake(s), s, s);
+  }
+});
+
+test("scriptOf and searchFold (ё = е, any case)", () => {
+  assert.equal(L.scriptOf("Война и мир"), "cyrillic");
+  assert.equal(L.scriptOf("War and Peace"), "latin");
+  assert.equal(L.scriptOf("1984"), "");
+  assert.equal(L.searchFold("Ёжик в ТУМАНЕ"), "ежик в тумане");
+  const books = [L.normalizeBook({ title: "Ёжик в тумане", author: "Сергей Козлов" })];
+  assert.equal(L.filterBooks(books, { query: "ежик" }).length, 1);
+  assert.equal(L.filterBooks(books, { query: "КОЗЛОВ" }).length, 1);
+});
+
+// ---------- Audiobooks ----------
+test("audiobooks: media, narrator, length, tracks and chapters", () => {
+  const a = L.normalizeBook({ title: "The Stand", filePath: "Audio/The Stand.m4b", format: "m4b", narrator: "Grover Gardner", duration: 172800.4,
+    chapters: [{ title: "Two", start: 20 }, { title: "One", start: 0 }, { title: "bad", start: "x" }] });
+  assert.equal(a.media, "audio");
+  assert.equal(a.format, "m4b");
+  assert.equal(a.narrator, "Grover Gardner");
+  assert.equal(a.duration, 172800);
+  assert.deepEqual(a.chapters.map((c) => c.title), ["One", "Two"]);
+  const multi = L.normalizeBook({ title: "Война и мир", filePath: "A/CD1/01.mp3", format: "mp3", tracks: [{ path: "A/CD1/01.mp3", title: "Глава 1", duration: 8 }, { path: "", title: "x" }] });
+  assert.equal(multi.tracks.length, 1);
+  const ebook = L.normalizeBook({ title: "Dune", filePath: "Books/dune.epub", format: "epub", narrator: "x", duration: 5 });
+  assert.equal(ebook.media, "");
+  assert.equal(ebook.narrator, "");
+  assert.equal(ebook.duration, null);
+});
+
+test("type filter, stats and duplicates keep audiobooks apart from ebooks", () => {
+  const books = [
+    L.normalizeBook({ title: "Dune", author: "Frank Herbert", filePath: "B/dune.epub", format: "epub", status: "read", pages: 600 }),
+    L.normalizeBook({ title: "Dune", author: "Frank Herbert", filePath: "A/dune.m4b", format: "m4b", duration: 7200 * 3, status: "read", pages: 600 }),
+    L.normalizeBook({ title: "Emma", author: "Jane Austen" }),
+  ];
+  assert.equal(L.filterBooks(books, { media: "audio" }).length, 1);
+  assert.equal(L.filterBooks(books, { media: "ebook" }).length, 1);
+  assert.equal(L.filterBooks(books, { media: "physical" }).length, 1);
+  const s = L.stats(books);
+  assert.equal(s.audiobooks, 1);
+  assert.equal(s.audioHours, 6);
+  assert.equal(s.pagesRead, 600, "listening doesn't count as pages read");
+  assert.equal(L.findDuplicates(books).length, 0, "an ebook and its audiobook aren't duplicates");
+  const twice = books.concat(L.normalizeBook({ title: "Dune", author: "Frank Herbert", filePath: "C/Dune.mp3", media: "audio" }));
+  assert.equal(L.findDuplicates(twice).length, 1);
+});
+
+test("formatDuration", () => {
+  assert.equal(L.formatDuration(45), "45 s");
+  assert.equal(L.formatDuration(600), "10 min");
+  assert.equal(L.formatDuration(3600 * 12 + 300), "12 h 5 min");
+  assert.equal(L.formatDuration(3723, { clock: true }), "1:02:03");
+  assert.equal(L.formatDuration(83, { clock: true }), "1:23");
+});
+
+
+// ---------- Favorites, series, language, description ----------
+test("favorites: field, filter, stats, grouping, duplicates", () => {
+  const books = [
+    L.normalizeBook({ title: "Dune", author: "Frank Herbert", favorite: true }),
+    L.normalizeBook({ title: "Emma", author: "Jane Austen", favorite: "false" }),
+    L.normalizeBook({ title: "Dune", author: "Frank Herbert" }),
+  ];
+  assert.equal(books[0].favorite, true);
+  assert.equal(books[1].favorite, false);
+  assert.equal(L.filterBooks(books, { favorites: true }).length, 1);
+  assert.equal(L.stats(books).favorites, 1);
+  assert.deepEqual(L.groupBooks(books, "favorite").map((g) => g.label), ["♥ Favorites", "Other books"]);
+  assert.equal(L.mergeDuplicateInto(books[2], [books[0]]).favorite, true, "keeping a copy keeps it a favorite");
+});
+
+test("series: split from titles, sorted and grouped in reading order", () => {
+  assert.deepEqual(L.splitSeries("Guards! Guards! (Discworld #8)"), { title: "Guards! Guards!", series: "Discworld", index: 8 });
+  assert.deepEqual(L.splitSeries("The Way of Kings (The Stormlight Archive, Book 1)"), { title: "The Way of Kings", series: "The Stormlight Archive", index: 1 });
+  assert.deepEqual(L.splitSeries("Ночной дозор (Дозоры, книга 1)"), { title: "Ночной дозор", series: "Дозоры", index: 1 });
+  for (const t of ["The Hobbit (1937)", "Dune (Frank Herbert)", "Catch-22", "Book (Vol. 2)", "Star Wars (Episode 4)"]) assert.equal(L.splitSeries(t).series, "", t);
+  const books = [
+    L.normalizeBook({ title: "Men at Arms", series: "Discworld", seriesIndex: 15 }),
+    L.normalizeBook({ title: "Emma" }),
+    L.normalizeBook({ title: "Guards! Guards!", series: "Discworld", seriesIndex: "8" }),
+    L.normalizeBook({ title: "Edgedancer", series: "The Stormlight Archive", seriesIndex: "2,5" }),
+  ];
+  assert.equal(books[3].seriesIndex, 2.5);
+  assert.deepEqual(L.sortBooks(books, "series").map((b) => b.title), ["Guards! Guards!", "Men at Arms", "Edgedancer", "Emma"]);
+  const g = L.groupBooks(L.sortBooks(books, "title"), "series");
+  assert.deepEqual(g.map((x) => x.label), ["Discworld", "The Stormlight Archive", "Not in a series"]);
+  assert.deepEqual(g[0].books.map((b) => b.title), ["Guards! Guards!", "Men at Arms"]);
+  assert.equal(L.seriesLabel(books[0]), "Discworld #15");
+  assert.equal(L.filterBooks(books, { query: "discworld" }).length, 2);
+  assert.equal(L.normalizeBook({ title: "x", seriesIndex: 3 }).seriesIndex, null, "no number without a series");
+});
+
+test("language codes and names", () => {
+  assert.equal(L.normalizeLanguage("ru-RU"), "ru");
+  assert.equal(L.normalizeLanguage("rus"), "ru");
+  assert.equal(L.normalizeLanguage("Русский"), "ru");
+  assert.equal(L.normalizeLanguage("en, fr"), "en");
+  assert.equal(L.normalizeLanguage("und"), "");
+  assert.equal(L.normalizeLanguage("Klingon"), "");
+  assert.equal(L.languageName("ru"), "Russian");
+  assert.deepEqual(L.groupBooks([L.normalizeBook({ title: "a", language: "ru" }), L.normalizeBook({ title: "b" })], "language").map((g) => g.label), ["Russian", "Unknown language"]);
+});
+
+test("descriptions become plain text", () => {
+  assert.equal(L.cleanDescription("<p>A <b>great</b> book&nbsp;&amp; more.</p><ul><li>one</li><li>two</li></ul>"), "A great book & more.\n\n• one\n• two");
+  assert.equal(L.cleanDescription("  plain   text  "), "plain text");
+  assert.equal(L.cleanDescription(null), "");
+});
+
+test("CSV keeps series, favorites and language; Goodreads shelves and series titles are understood", () => {
+  const csv = L.toCSV([L.normalizeBook({ title: "Guards! Guards!", series: "Discworld", seriesIndex: 8, favorite: true, language: "en", description: "Line one\nLine two" })]);
+  const back = L.parseCSV(csv).map((r) => L.normalizeBook(r))[0];
+  assert.deepEqual([back.series, back.seriesIndex, back.favorite, back.language, back.description], ["Discworld", 8, true, "en", "Line one\nLine two"]);
+  const goodreads = "Title,Author,Bookshelves,Exclusive Shelf\n\"The Way of Kings (The Stormlight Archive, #1)\",Brandon Sanderson,\"favorites, fantasy\",read\n";
+  const row = L.normalizeBook(L.parseCSV(goodreads)[0]);
+  assert.deepEqual([row.title, row.series, row.seriesIndex, row.favorite, row.tags], ["The Way of Kings", "The Stormlight Archive", 1, true, ["fantasy"]]);
+});
