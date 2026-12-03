@@ -1,7 +1,7 @@
 {
   "name": "book-organizer",
   "productName": "Book Organizer",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Catalog, read and listen to your books, ebook and audiobook folders, with titles and covers from the files and the internet.",
   "author": "Book Organizer",
@@ -13,9 +13,11 @@
     "test": "node --test",
     "dist:win": "electron-builder --win dir portable --x64 --publish never && node scripts/make-installer.js",
     "dist:installer": "node scripts/make-installer.js",
-    "vendor:pdfjs": "node scripts/vendor-pdfjs.js"
+    "vendor:pdfjs": "node scripts/vendor-pdfjs.js",
+    "vendor:djvu": "node scripts/vendor-djvu.js"
   },
   "devDependencies": {
+    "djvu-rs": "0.46.0",
     "electron": "45.3.2",
     "electron-builder": "26.18.0",
     "esbuild": "^0.28.2",
@@ -36,6 +38,7 @@
       "lib.js",
       "scanner.js",
       "audiometa.js",
+      "djvu.js",
       "player.js",
       "ai-core.js",
       "vendor/**",

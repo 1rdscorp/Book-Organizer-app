@@ -52,7 +52,8 @@ function resolveInside(root, relPath) {
   const rel = path.relative(base, full);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error("Path outside folder");
   const name = path.basename(full);
-  if (!Scanner.isLibraryFile(name) && !Scanner.isImageFile(name)) throw new Error("Not a book file");
+  // Also the parts of a DjVu book kept as one file per page (shared dictionaries, annotations).
+  if (!Scanner.isLibraryFile(name) && !Scanner.isImageFile(name) && !/\.(iff|djbz|djvi)$/i.test(name)) throw new Error("Not a book file");
   return full;
 }
 
@@ -412,7 +413,7 @@ function buildMenu() {
             detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nCtrl+Shift+F  Favorites only\nRight-click a book  Read, favorite, edit, remove cover, delete\nRight-click a text box  Cut, copy, paste\nRight-click the picture in Edit book  Paste or copy a picture\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library\n\nAudiobook player:\nSpace  Play / pause\n← / →  Back 15 s / forward 30 s\nMedia keys on your keyboard work too",
           }),
         },
-        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog, read and listen to your books, ebook and audiobook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla)." }) },
+        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog, read and listen to your books, ebook and audiobook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla).\nDjVu rendering by djvu-rs (MIT)." }) },
       ],
     },
   ];

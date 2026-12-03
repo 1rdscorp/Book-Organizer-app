@@ -1,4 +1,4 @@
-/* Built-in book reader for EPUB, PDF, FB2 and CBZ files, plus PDF cover/title extraction.
+/* Built-in book reader for EPUB, PDF, FB2, CBZ and DjVu files, plus PDF/DjVu cover extraction.
  * Book content is shown in a sandboxed iframe (no scripts run inside books); resources inside
  * the book are served from blob: URLs. Exposes window.BookReader. */
 (function () {
@@ -183,6 +183,93 @@
     ctx.restore();
   }
 
+  // ---------- DjVu (pages drawn by djvu-rs, see vendor/djvu) ----------
+  // A tiny wasm module using a SIMD instruction: valid only where WebAssembly SIMD is supported.
+  const SIMD_PROBE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 22, 1, 20, 0, 253, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11]);
+  let djvuReady = null;
+  function base64Bytes(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  function loadDjvu() {
+    if (!djvuReady) {
+      djvuReady = (async () => {
+        let variant = "scalar";
+        try { if (WebAssembly.validate(SIMD_PROBE)) variant = "simd128"; } catch { /* no SIMD */ }
+        await loadScript(`vendor/djvu/djvu_rs_${variant}.js`);
+        await loadScript(`vendor/djvu/djvu_rs_${variant}.wasm.js`);
+        const store = globalThis.__djvuWasm || {};
+        const bytes = base64Bytes(store[variant] || "");
+        delete store[variant]; // keep only the compiled module
+        const lib = globalThis.djvuRs && globalThis.djvuRs[variant];
+        if (!lib || !bytes.length) throw new Error("The DjVu reader is missing from this installation.");
+        await lib.default({ module_or_path: bytes });
+        return lib;
+      })().catch((err) => { djvuReady = null; throw err; });
+    }
+    return djvuReady;
+  }
+  /** Reads byte ranges of the file as the DjVu library asks for them (books are never loaded whole). */
+  function djvuRanges(file) {
+    const CHUNK = 8 * 1024 * 1024;
+    return async (offset, len) => {
+      const out = new Uint8Array(len);
+      const end = Math.min(file.size, offset + len);
+      for (let p = offset; p < end; p += CHUNK) {
+        out.set(new Uint8Array(await file.slice(p, Math.min(end, p + CHUNK)).arrayBuffer()), p - offset);
+      }
+      return out;
+    };
+  }
+  /**
+   * Open a DjVu book: one file (bundled, or a single page), or an index file whose pages are separate
+   * files next to it ("indirect"); `resolveFile(name)` then finds those files.
+   */
+  async function openDjvuDocument(file, resolveFile) {
+    const [lib, structure] = await Promise.all([loadDjvu(), window.DjvuInfo.readStructure(file)]);
+    if (structure.kind === "indirect") {
+      if (!resolveFile) throw new Error("This DjVu book keeps each page in its own file. Add its folder with 📁 Add folders to read it here.");
+      const index = new Uint8Array(await file.arrayBuffer());
+      const doc = lib.WasmLazyIndirectDocument.open(index, async (name) => {
+        const f = await Promise.resolve(resolveFile(String(name))).catch(() => null);
+        return f ? new Uint8Array(await f.arrayBuffer()) : null;
+      });
+      return { doc, structure };
+    }
+    const doc = await lib.WasmLazyDocument.open(file.size, djvuRanges(file));
+    return { doc, structure };
+  }
+  /** Draw a DjVu page into a new canvas about `width` CSS pixels wide. */
+  async function renderDjvuPage(doc, i, width) {
+    const [pw, , pdpi] = await doc.page_info(i);
+    const ratio = window.devicePixelRatio || 1;
+    const dpi = Math.max(8, Math.min(1200, Math.round(((width * ratio) / Math.max(1, pw)) * (pdpi || 300))));
+    const pm = await doc.render_page(i, dpi);
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = pm.width();
+      canvas.height = pm.height();
+      // view() is a window into the library's memory: copy it before anything else runs.
+      canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pm.view()), pm.width(), pm.height()), 0, 0);
+      return canvas;
+    } finally {
+      pm.free();
+    }
+  }
+  /** Page count and the first page as a cover picture. */
+  async function djvuInfo(file, { cover = true, width = 360, resolveFile = null } = {}) {
+    const { doc } = await openDjvuDocument(file, resolveFile);
+    try {
+      const pages = doc.page_count();
+      const blob = cover && pages ? await canvasToBlob(await renderDjvuPage(doc, 0, width / (window.devicePixelRatio || 1))) : null;
+      return { pages, cover: blob };
+    } finally {
+      try { doc.free(); } catch { /* already freed */ }
+    }
+  }
+
   function canvasToBlob(canvas, type = "image/jpeg", quality = 0.85) {
     return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
   }
@@ -349,7 +436,7 @@
     applyChrome();
     u.close.focus();
     const format = (book.format || "").toLowerCase();
-    const builders = { epub: openEpub, pdf: openPdf, fb2: openFb2, cbz: openCbz };
+    const builders = { epub: openEpub, pdf: openPdf, fb2: openFb2, cbz: openCbz, djvu: openDjvu, djv: openDjvu };
     try {
       if (!builders[format]) throw new Error(`The built-in reader can't show ${format.toUpperCase() || "this"} files.`);
       const impl = await builders[format](file, session);
@@ -838,6 +925,43 @@
     return view;
   }
 
+  async function openDjvu(file, session) {
+    const { doc, structure } = await openDjvuDocument(file, session.opts.resolveFile);
+    session.cleanups.push(() => { try { doc.free(); } catch { /* already freed */ } });
+    const count = doc.page_count();
+    if (!count) throw new Error("This DjVu file has no pages.");
+    const [w0, h0] = await doc.page_info(0);
+    const view = pagedView(session, {
+      count,
+      aspect: h0 / Math.max(1, w0),
+      kind: "djvu",
+      renderPage: async (i, el, width) => {
+        const canvas = await renderDjvuPage(doc, i, width);
+        canvas.style.width = "100%";
+        // Scanned pages take the reading theme too (sepia paper, or light text on dark).
+        if (settings.theme !== "light") tintScannedPage(canvas, THEMES[settings.theme]);
+        el.dataset.aspect = String(canvas.height / canvas.width);
+        el.dataset.loaded = "1";
+        el.style.height = "auto";
+        el.innerHTML = "";
+        el.appendChild(canvas);
+      },
+    });
+    // The book's bookmarks become the table of contents (pages otherwise, like comics).
+    const toc = structure.outline
+      .map((o) => ({ label: o.title, index: window.DjvuInfo.linkPage(structure, o.url), depth: o.depth }))
+      .filter((t) => t.label && t.index >= 0)
+      .slice(0, 1000);
+    if (toc.length) {
+      setToc(toc, (t) => view.goTo(t.index));
+      session.onPage = (p) => { let k = -1; toc.forEach((t, i) => { if (t.index <= p) k = i; }); markToc(k); };
+    } else if (count <= 2000) {
+      setToc(Array.from({ length: count }, (_, i) => ({ label: `Page ${i + 1}`, index: i })), (t) => view.goTo(t.index));
+      session.onPage = (p) => markToc(p);
+    }
+    return view;
+  }
+
   async function openCbz(file, session) {
     const entries = await S.listComicPages(file);
     if (!entries.length) throw new Error("No pages found in this comic.");
@@ -872,7 +996,7 @@
     open, close,
     isOpen: () => !!current,
     canRead: (format) => S.READABLE_FORMATS.includes(String(format || "").toLowerCase()),
-    pdfInfo, getSettings, setSettings, getProgress, forgetProgress,
+    pdfInfo, djvuInfo, getSettings, setSettings, getProgress, forgetProgress,
     setProgress: saveProgress, // also used by the audiobook player
     // Cloud sync: reading positions travel with the library.
     exportProgress: () => readJson(POS_KEY, {}),

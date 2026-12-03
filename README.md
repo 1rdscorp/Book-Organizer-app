@@ -108,7 +108,7 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - A Russian title is never replaced by an online match in another language, and the AI assistant keeps titles in their original language and alphabet.
 
 ### Built-in reader
-- Read **EPUB, PDF, FB2 and CBZ** books inside the app. PDFs that need more than the basics also work:
+- Read **EPUB, PDF, DjVu, FB2 and CBZ** books inside the app. PDFs that need more than the basics also work:
   - **scanned books**, whose pages are JBIG2 or JPEG 2000 images,
   - PDFs that rely on **standard fonts** they don't embed,
   - **Chinese, Japanese and Korean** text.
@@ -119,13 +119,15 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - **Full screen** (`⛶` button or the `F` key): the toolbar slides away while you read and comes back when you move the mouse. `Esc` leaves full screen.
 - Your place is remembered for every book ("Continue reading · 67%").
 - Keys: `←`/`→` for the previous/next section or page, `Ctrl +`/`Ctrl −` for text size, `F` for full screen, and `Esc` to go back to the library.
-- Books are shown in an isolated frame where scripts can't run. Other formats (MOBI, AZW3, DjVu, CBR…) open in your default ebook app.
+- **DjVu** books (scanned books are often DjVu): black-and-white, colour and mixed pages, the book's bookmarks as the table of contents, zoom and the reading themes. Only the pages you look at are read from the file, so large books on a network drive open quickly. Books stored as one file per page (an `index.djvu` with page files next to it) work too, and are added to the library as one book. Text inside DjVu pages can't be selected yet.
+- Books are shown in an isolated frame where scripts can't run. Other formats (MOBI, AZW3, CBR…) open in your default ebook app.
 - **Settings → Open books in** can switch to always using your default app instead.
 
 ### Details from the book itself
 - The title, author, ISBN, **series and number**, **description**, **language** and **cover picture** are read from inside the file:
   - **EPUB:** the package details, including Calibre's series and EPUB 3 collections; illustrators and translators aren't mistaken for authors; the main title is chosen over subtitles. The cover declared in the book. When the package has no ISBN, the copyright page is checked.
   - **PDF:** the first page becomes the cover; title, author, subject, keywords, language and ISBN come from the document info, and an ISBN printed on the first pages (the copyright page) or the back is found too.
+  - **DjVu:** the first page becomes the cover; title, author, year and publisher come from the book's metadata, the page count from its directory, and an ISBN from the hidden text of its first pages.
   - **Kindle MOBI/AZW/AZW3:** the book's own header, description, language and cover. This works even for DRM-protected books.
   - **FB2:** the cover page, series (`<sequence>`), annotation and language.
   - **CBZ:** the first page and ComicInfo (series, issue number, summary, language).
@@ -227,11 +229,13 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `lib.js` | Pure logic with no DOM code: validation, search/filter/sort/group, stats, CSV, merge |
 | `scanner.js` | Ebook and audiobook handling with no DOM code: file-name parsing, EPUB/PDF/MOBI/FB2/CBZ metadata and covers, grouping audio files into audiobooks, genre classification, online matching |
 | `audiometa.js` | Audio tags with no DOM code: ID3v1/v2 (with chapters), MP4/M4B (iTunes tags, Nero and QuickTime chapters), FLAC, Ogg Vorbis/Opus, WAV, WMA; lengths and cover pictures |
-| `reader.js` | Built-in reader (EPUB, PDF, FB2, CBZ) and PDF cover rendering |
+| `reader.js` | Built-in reader (EPUB, PDF, DjVu, FB2, CBZ) and PDF/DjVu cover rendering |
+| `djvu.js` | DjVu structure with no DOM code: page directory, bookmarks, metadata, hidden text (its BZZ/ZP decoder follows the MIT-licensed djvu-rs crates) |
 | `player.js` | Audiobook player: chapters, speed, sleep timer, media keys, remembered positions |
 | `vendor/pdfjs/` | PDF.js, bundled into plain scripts by `npm run vendor:pdfjs` so it works from `file://`, plus its image decoders, character maps and standard fonts in `data/` |
+| `vendor/djvu/` | [djvu-rs](https://github.com/matyushkin/djvu-rs) (MIT), the WebAssembly DjVu page renderer, bundled into plain scripts by `npm run vendor:djvu` |
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
-| `test/` | Unit tests for `lib.js`, `scanner.js`, `audiometa.js` (tiny audio files in `test/fixtures/audio`) and `ai-core.js` |
+| `test/` | Unit tests for `lib.js`, `scanner.js`, `audiometa.js` (tiny audio files in `test/fixtures/audio`), `djvu.js` (`test/fixtures/djvu`) and `ai-core.js` |
 | `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files, audio streaming (`bookmedia://`, with seeking); `sync.js` handles Cloud Sync and downloads |
 | `ai-core.js` | AI sorting without provider specifics: builds the request and JSON schema, validates the answers |
 | `electron/ai.js` | AI providers (Anthropic SDK, OpenAI, Gemini, Ollama), encrypted API keys, model lists |

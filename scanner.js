@@ -6,6 +6,7 @@
   const isNode = typeof module !== "undefined" && module.exports;
   const L = isNode ? require("./lib.js") : root.BookLib;
   const A = isNode ? require("./audiometa.js") : root.AudioMeta;
+  const D = isNode ? require("./djvu.js") : root.DjvuInfo;
 
   const EBOOK_EXTENSIONS = ["epub", "pdf", "mobi", "azw", "azw3", "kfx", "fb2", "djvu", "djv", "cbz", "cbr", "lit", "pdb", "ibooks"];
   const AUDIO_EXTENSIONS = L.AUDIO_FORMATS;
@@ -162,7 +163,9 @@
     const file = parts.pop() || "";
     const dirs = parts;
     const base = folder ? file : file.replace(/\.[a-z0-9]{1,6}$/i, "");
-    let name = base;
+    // "index.djvu", "book.pdf"…: a generic file name says nothing; the folder name does.
+    let name = /^(index|main|book|document|file|text|title|default)$/i.test(base.trim()) && dirs.length &&
+      !dirs[dirs.length - 1].split(/\s+/).some((w) => FOLDER_WORDS.test(w)) ? dirs[dirs.length - 1] : base;
     let narrator = "";
     const readBy = READ_BY.exec(name);
     if (readBy) { narrator = readBy[1].trim(); name = name.replace(readBy[0], " "); }
@@ -803,8 +806,31 @@
     };
   }
 
+  // ---------- DjVu ----------
+  /** Title, author, year, publisher and ISBN from a DjVu book's metadata, or an ISBN printed in its text layer. */
+  async function readDjvuMetadata(blob) {
+    const info = await D.readInfo(blob);
+    const isbnTag = L.normalizeIsbn(info.isbn || "");
+    const year = /\b(1[5-9]|20)\d{2}\b/.exec(info.year || info.date || "");
+    const author = cleanValue(info.author || info.authors || "");
+    return {
+      title: cleanValue(info.title || info.booktitle || ""),
+      author: author ? author.split(/\s*(?:;|\band\b)\s*/).map((a) => flipName(a.trim())).filter(Boolean).join(", ") : "",
+      isbn: L.isValidIsbn(isbnTag) ? isbnTag : findIsbnInText(info.text),
+      year: year ? Number(year[0]) : null,
+      publisher: cleanValue(info.publisher || ""),
+      subjects: String(info.keywords || "").split(/\s*[,;]\s*/).filter((k) => k.length > 2 && k.length < 60).slice(0, 20),
+      language: L.normalizeLanguage(info.language || ""),
+      description: describe(info.abstract || info.description || ""),
+      series: cleanValue(info.series || ""),
+      seriesIndex: Number(info.volume || info.number) || null,
+      pages: info.pageCount || null,
+    };
+  }
+
   /** Formats whose title/author we can read from inside the file. */
   const EMBEDDED_READERS = {
+    djvu: readDjvuMetadata, djv: readDjvuMetadata,
     epub: readEpubMetadata,
     pdf: readPdfMetadata,
     mobi: readMobiMetadata, azw: readMobiMetadata, azw3: readMobiMetadata, pdb: readMobiMetadata,
@@ -812,7 +838,7 @@
     cbz: readCbzMetadata,
   };
   /** Formats the built-in reader can display. */
-  const READABLE_FORMATS = ["epub", "pdf", "fb2", "cbz"];
+  const READABLE_FORMATS = ["epub", "pdf", "fb2", "cbz", "djvu", "djv"];
 
   /**
    * Combine file-name guesses with metadata embedded in the book file.
@@ -833,6 +859,7 @@
         if (embedded.isbn) meta.isbn = embedded.isbn;
         if (embedded.year) meta.year = embedded.year;
         if (embedded.publisher) meta.publisher = embedded.publisher;
+        if (embedded.pages) meta.pages = embedded.pages;
         if (embedded.subjects && embedded.subjects.length) meta.subjects = embedded.subjects;
         if (embedded.cover) meta.cover = embedded.cover;
         if (embedded.series) { meta.series = embedded.series; meta.seriesIndex = embedded.seriesIndex ?? null; }

@@ -742,7 +742,7 @@
     if (!book.filePath) return;
     const file = await getBookFile(book);
     if (!file) return;
-    const meta = await readBookFile(file, book.filePath);
+    const meta = await readBookFile(file, book.filePath, bookResolver(book));
     if (meta.coverBlob && (await storeCover(id, meta.coverBlob))) render();
   }
 
@@ -1090,9 +1090,16 @@
   const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms))]);
 
   /** Title, author, ISBN... and the cover, read from inside the book file (PDFs via PDF.js). */
-  async function readBookFile(file, filePath) {
+  async function readBookFile(file, filePath, resolveFile = null) {
     const meta = await S.extractMetadata(file, filePath, { withCover: true });
     meta.coverBlob = meta.cover ? new Blob([meta.cover.bytes], { type: meta.cover.type }) : null;
+    if (meta.format === "djvu" || meta.format === "djv") {
+      try {
+        const info = await withTimeout(window.BookReader.djvuInfo(file, { resolveFile }), 30000);
+        if (info.cover) meta.coverBlob = info.cover;
+        if (info.pages) meta.pages = info.pages;
+      } catch { /* damaged DjVu, or the reader isn't available: keep what we have */ }
+    }
     if (meta.format === "pdf") {
       try {
         const info = await withTimeout(window.BookReader.pdfInfo(file), 30000);
@@ -1253,6 +1260,23 @@
 
   const normKey = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+  /** The page files of "indirect" DjVu books among these files (relPaths), so they aren't added as books of their own. */
+  async function djvuComponents(items) {
+    const parts = new Set();
+    for (const item of items) {
+      try {
+        const file = await item.getFile();
+        const head = new Uint8Array(await file.slice(0, 32).arrayBuffer());
+        // "AT&T" "FORM" size "DJVM" "DIRM" size flags: bit 7 set = bundled (all in one file).
+        if (String.fromCharCode(...head.subarray(12, 16)) !== "DJVM" || (head[24] & 0x80)) continue;
+        const st = await window.DjvuInfo.readStructure(file);
+        const dir = item.relPath.includes("/") ? item.relPath.slice(0, item.relPath.lastIndexOf("/") + 1) : "";
+        for (const f of st.files) parts.add(dir + f.name);
+      } catch { /* not readable: import it as it is */ }
+    }
+    return parts;
+  }
+
   async function importSources(sources, { skipped = [] } = {}) {
     const job = (currentJob = { cancelled: false });
     const newIds = [];
@@ -1263,21 +1287,19 @@
       if (job.cancelled) break;
       const folder = await folderFor(src.name, src.kind === "handle" ? src.handle : null, src.kind === "desktop" ? src.root : null);
       showProgress(`Scanning “${folder.name}”…`, null);
-      // Audio files are collected first: the tracks of one audiobook become one book.
-      const audioItems = [], imageItems = [];
-      try {
-      for await (const item of walkSource(src)) {
-        if (job.cancelled) break;
-        if (item.image) { if (imageItems.length < 20000) imageItems.push(item); continue; }
-        if (S.isAudioFile(item.relPath)) { audioItems.push(item); continue; }
+      // Audio files are collected first: the tracks of one audiobook become one book. DjVu files
+      // wait too: a book kept as one file per page ("indirect") must not become a book per page.
+      const audioItems = [], imageItems = [], djvuItems = [];
+      // One ebook file → a book (or the file of a book you already cataloged by hand).
+      const importEbook = async (item) => {
         const filePath = folder.name + "/" + item.relPath;
-        if (knownPaths.has(filePath)) { already++; continue; }
+        if (knownPaths.has(filePath)) { already++; return; }
         let file;
-        try { file = await item.getFile(); } catch { continue; }
+        try { file = await item.getFile(); } catch { return; }
         sessionFiles.set(filePath, file);
         knownPaths.add(filePath);
         showProgress(`Reading “${item.relPath.split("/").pop()}”… (${added} new so far)`, null);
-        const meta = await readBookFile(file, filePath);
+        const meta = await readBookFile(file, filePath, sourceResolver(src, item.relPath));
         const fileFields = { format: meta.format, filePath, folderId: folder.id, fileSize: file.size };
         const fromFile = { series: meta.series || "", seriesIndex: meta.seriesIndex ?? null, language: meta.language || "", description: meta.description || "" };
 
@@ -1291,7 +1313,7 @@
           books[books.indexOf(twin)] = L.normalizeBook({ ...fileFields, ...extra }, twin);
           if (meta.coverBlob && !twin.hideCover && !twin.customCover && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
           linked++;
-          continue;
+          return;
         }
         const book = L.normalizeBook({
           ...fileFields,
@@ -1313,6 +1335,21 @@
         added++;
         if (added % 20 === 0) { scheduleSave(); scheduleRender(); }
         showProgress(`Scanning “${folder.name}”… ${added} new book${added === 1 ? "" : "s"}`, null);
+      };
+      try {
+      for await (const item of walkSource(src)) {
+        if (job.cancelled) break;
+        if (item.image) { if (imageItems.length < 20000) imageItems.push(item); continue; }
+        if (S.isAudioFile(item.relPath)) { audioItems.push(item); continue; }
+        if (/\.djvu?$/i.test(item.relPath)) { djvuItems.push(item); continue; }
+        await importEbook(item);
+      }
+      if (djvuItems.length && !job.cancelled) {
+        const parts = await djvuComponents(djvuItems);
+        for (const item of djvuItems) {
+          if (job.cancelled) break;
+          if (!parts.has(item.relPath)) await importEbook(item);
+        }
       }
       if (audioItems.length && !job.cancelled) {
         const r = await importAudiobooks(folder, audioItems, imageItems, knownPaths, job, newIds, added);
@@ -1655,6 +1692,10 @@
       delete downloads[book.id];
       saveDownloads();
     }
+    return fileAtPath(book, filePath);
+  }
+  /** A file in the book's folder, by its library path ("Folder/sub/name.ext"). */
+  async function fileAtPath(book, filePath) {
     const loc = desktopLocation(book, filePath);
     if (loc) {
       const size = await desktop.fileSize(loc.root, loc.relPath).catch(() => null);
@@ -1665,16 +1706,38 @@
     try {
       if (book.folderId) {
         const handle = await handleGet(book.folderId);
-        if (handle && (await ensurePermission(handle))) {
-          const parts = filePath.split("/").slice(1);
-          const name = parts.pop();
-          let dir = handle;
-          for (const p of parts) dir = await dir.getDirectoryHandle(p);
-          return await (await dir.getFileHandle(name)).getFile();
-        }
+        if (handle && (await ensurePermission(handle))) return await fileInHandle(handle, filePath.split("/").slice(1));
       }
     } catch { /* moved or permission denied */ }
     return null;
+  }
+  async function fileInHandle(handle, parts) {
+    parts = parts.slice();
+    const name = parts.pop();
+    let dir = handle;
+    for (const p of parts) dir = await dir.getDirectoryHandle(p);
+    return (await dir.getFileHandle(name)).getFile();
+  }
+  // Files next to a book that its index names (pages of a DjVu book kept as one file per page).
+  const safeSibling = (name) => typeof name === "string" && name && !/^[\\/]|\\|(^|\/)\.\.(\/|$)/.test(name);
+  const dirPart = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/") + 1) : "");
+  function bookResolver(book) {
+    return (name) => (safeSibling(name) ? fileAtPath(book, dirPart(book.filePath) + name) : null);
+  }
+  function sourceResolver(src, relPath) {
+    return async (name) => {
+      if (!safeSibling(name)) return null;
+      const rel = dirPart(relPath) + name;
+      try {
+        if (src.kind === "desktop") {
+          const size = await desktop.fileSize(src.root, rel).catch(() => null);
+          return size == null ? null : new DesktopFile(src.root, rel, size);
+        }
+        if (src.kind === "handle") return await fileInHandle(src.handle, rel.split("/"));
+        if (src.kind === "files") { const f = src.files.find((x) => x.relPath === rel); return f ? f.file : null; }
+      } catch { /* not there */ }
+      return null;
+    };
   }
   const FILE_UNREACHABLE = desktop
     ? "Can't reach this book right now. Is the network drive connected? To read books away from home, right-click them and choose ⬇ Download to this PC."
@@ -1723,6 +1786,7 @@
     window.BookReader.open(book, file, {
       onClose: () => renderBooks(),
       onOpenExternal: desktopLocation(book) ? () => openBookFile(book) : null,
+      resolveFile: bookResolver(book), // DjVu books kept as one file per page
     });
   }
   /** Open a book the way Settings → "When I open a book" says. */
@@ -1819,7 +1883,7 @@
       const file = await getBookFile(b);
       done++;
       if (!file) { missing++; continue; }
-      const meta = await readBookFile(file, b.filePath);
+      const meta = await readBookFile(file, b.filePath, bookResolver(b));
       const idx = books.findIndex((x) => x.id === b.id);
       if (idx < 0) continue;
       const cur = books[idx];
