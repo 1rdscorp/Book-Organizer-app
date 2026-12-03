@@ -12,8 +12,11 @@ A lightweight web app for cataloging your personal book collection: printed book
 3. Follow the setup steps. It installs for your user account only (no administrator rights needed) and adds
    Start menu and desktop shortcuts. It appears in *Settings → Apps*, where you can uninstall it.
 
-Prefer not to install anything? Use **`Book-Organizer-Portable-<version>.exe`** instead: it runs directly
-from wherever you put it (e.g. a USB stick).
+Because the app isn't code-signed and each version is new to Microsoft, Microsoft Defender (and browsers
+that use it) can mistake a new download for a threat, usually with a detection name ending in `!ml`
+(a machine-learning guess). You can report it at https://www.microsoft.com/wdsi/filesubmission as
+"incorrectly detected", or check the file at https://www.virustotal.com. There is no portable exe any more:
+self-extracting programs like it were flagged most often.
 
 The desktop app works the same as the web version, with some extras:
 - a menu bar with **File**, **Edit**, **View**, **Settings** and **Help** (e.g. *File → Add Folders…* `Ctrl+O`, *Edit → Find Books…* `Ctrl+F`, *Settings → Preferences…* `Ctrl+,`),
@@ -77,6 +80,13 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 ### Ebook and audiobook folders from your computer
 - **Add folders**: click **📁 Add folders** (once per folder), or **drag one or more folders** onto the page. All subfolders are scanned for ebooks (EPUB, PDF, MOBI, AZW/AZW3, KFX, FB2, DjVu, CBZ/CBR, LIT, PDB) and audiobooks (MP3, M4B, M4A, AAC, OGG, Opus, FLAC, WAV, WMA). Hidden and system folders are skipped.
 - **Titles from the files**: the app reads the title, author, ISBN, series, description and language embedded in the book files (see *Details from the book itself* below). Otherwise it reads them from the file name, understanding common patterns like `Author - Title`, `Title - Author`, `Last, First - Title`, `Title by Author`, `Title (Author)`, `Title (1999)`, ISBN-only names, and junk such as `[retail]` or `(z-lib.org)`.
+- **Junk titles are skipped**: titles that tools leave inside files instead of the book's title — "Document1", "Microsoft Word - draft.docx", "ABBYY FineReader 11", "scan0001", "Untitled-1", "Без названия", a title that is just the author's name, identifiers like `BOOK_FINAL_v2` — and authors like "Admin" or "Пользователь" are ignored, and the file name is used instead.
+- **Titles from file names**: when the file names are better than what's inside the files, take the title from the name:
+  - **Settings → Book titles and authors come from → The file name** (*Settings → Book Titles From → File Name* in the desktop app) for every book you add. Switching it offers to rename the books already in your library too.
+  - **📄 Title from file name** in *Edit book* (next to *Find title & cover online*; the line below it shows what the file name gives), or right-click a book → **📄 Title from file name**, for one book.
+  - **⋯ → Titles from file names (books shown)…** (*File → Titles from File Names…*) for all the books on screen: narrow them with the search box or filters first, e.g. one folder. It shows examples first, and there's **Undo**.
+  - The file name's author, series and number (and an audiobook folder's narrator) come along. An audiobook made of several files takes its folder's name.
+  - Titles you take from file names, or type yourself in *Edit book*, are kept: online lookups and **Read Titles & Covers from Book Files** don't change them.
 - **Series from file and folder names**: `Pratchett - Discworld 08 - Guards! Guards!`, `[Discworld 08]`, `Guards! Guards! (Discworld #8)`, `The Wheel of Time, Book 3 - The Dragon Reborn`, `Дозоры 1. Ночной дозор`, and numbered files in a series folder (`Foundation/02 - Foundation and Empire`).
 - **Titles and covers from the internet**: each book is matched on [Open Library](https://openlibrary.org), with [Google Books](https://books.google.com) as a fallback. This fills in the proper title, author, cover picture, original publication year, ISBN, page count and genre. Books that can't be matched are flagged under **Folders → "N not found online — review"**. For any book, **🔎 Find title & cover online** in the edit dialog lets you pick the right edition from a list of matches with covers.
 - **Automatic sorting**: every book is assigned a genre (Fantasy, Science fiction, Mystery, History, Computers & programming, …), and the library is grouped by genre. Genre folders you already use (e.g. `Books/Fantasy/…`) take priority, and author-named folders help identify the author. Use **Group** to regroup by author, series, folder, file type, status, shelf, decade, language or favorites.
@@ -99,7 +109,7 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - **It remembers where you stopped** in every audiobook and picks up a few seconds earlier, so you hear where you were ("Continue listening · 42%"). Positions travel with Cloud Sync, and a finished book is marked *Read* (with Undo).
 - Audiobooks show their length and narrator in the library. Use the **Type** filter (*Ebooks / Audiobooks / Physical books*) to see just one kind. Stats count audiobooks and hours of listening.
 - In the desktop app, **⬇ Download to this PC** copies a multi-file audiobook as a folder (keeping its CD folders), and the player uses the copy when it's there.
-- WMA files are cataloged but can't be played inside the app; **Open in default app** plays them in your usual player.
+- **WMA audiobooks play too** (in the desktop app): WMA 1, WMA 2 (WMA 9 Standard), WMA Pro and WMA Lossless are decoded with FFmpeg's WMA decoders as you listen, so long files start at once and seeking, chapters, speed and the sleep timer work as for MP3s. Copy-protected (DRM) WMA files and WMA Voice recordings can't be played; for those, and in the browser version, **Open in default app** plays them in your usual player.
 
 ### Russian (Cyrillic) titles
 - Russian titles, authors and narrators are read correctly from **file and folder names, tags and book files**, including old files saved in **Windows-1251**, **KOI8-R** or DOS (866) encoding: ID3 tags from Winamp-era taggers, FB2 and EPUB metadata, MOBI files and CSV imports.
@@ -154,7 +164,7 @@ Windows such as *Edit book*, *Settings*, *Duplicates* and *Sort with AI* close o
 
 ### Right-click menu
 Right-click any book (or select it and press the Menu key / `Shift+F10`) for quick actions:
-- **📖 Read** / **🎧 Listen** / **Open file**, **♡ Add to / Remove from Favorites**, **⏮ Listen from the beginning** (audiobooks you've started), **✏️ Edit details…**, and **📂 Show in folder** (desktop app).
+- **📖 Read** / **🎧 Listen** / **Open file**, **♡ Add to / Remove from Favorites**, **📄 Title from file name**, **⏮ Listen from the beginning** (audiobooks you've started), **✏️ Edit details…**, and **📂 Show in folder** (desktop app).
 - **🖼️ Remove cover picture**: the book shows its plain generated cover. The removed picture doesn't come back from online lookups or **Read Titles & Covers from Book Files**. Use **Restore cover picture** in the same menu, or set a cover URL in *Edit details*, to bring one back.
 - **🗑️ Delete from library**, with **Undo**. This doesn't touch the file.
 - **🗑️ Delete file (Recycle Bin)…** (desktop app): moves the book's file (all of an audiobook's files) to the Recycle Bin and removes it from the library.
@@ -176,7 +186,7 @@ In the desktop app, right-clicking a text box (in *Add book* / *Edit book*, the 
 - In the desktop app you can also tick **Move the removed copies' files to the Recycle Bin**. You can restore them from the Recycle Bin.
 
 ### Settings
-Folders, theme (same as Windows / light / dark), title & cover source, online lookups, how books open, and reading theme, font and text size. Open it from **Settings → Preferences…** in the desktop app, or **⋯ → Settings…** in the browser.
+Folders, theme (same as Windows / light / dark), where titles come from (inside the book file, or the file name), title & cover source, online lookups, how books open, and reading theme, font and text size. Open it from **Settings → Preferences…** in the desktop app, or **⋯ → Settings…** in the browser.
 
 ### Catalog
 
@@ -212,9 +222,9 @@ npm run app
 npm run dist:win
 ```
 
-This writes `dist/Book-Organizer-Setup-<version>.exe` and `dist/Book-Organizer-Portable-<version>.exe`. It needs
-[NSIS](https://nsis.sourceforge.io) (`makensis`) on your PATH: it's preinstalled on GitHub's Windows runners,
-and on Linux you can install it with `apt install nsis`.
+This writes `dist/Book-Organizer-Setup-<version>.exe`. It uses [NSIS](https://nsis.sourceforge.io)
+(`makensis`): an installed one if there is one (on Linux, `apt install nsis`), otherwise the copy
+electron-builder downloads into its cache.
 To publish a release with the installer attached, push a version tag such as `v1.0.0`.
 
 ## Data & privacy
@@ -234,9 +244,11 @@ Your library is stored in your browser's `localStorage`, and your ebook files ar
 | `djvu.js` | DjVu structure with no DOM code: page directory, bookmarks, metadata, hidden text (its BZZ/ZP decoder follows the MIT-licensed djvu-rs crates) |
 | `player.js` | Audiobook player: chapters, speed, sleep timer, media keys, remembered positions |
 | `vendor/pdfjs/` | PDF.js, bundled into plain scripts by `npm run vendor:pdfjs` so it works from `file://`, plus its image decoders, character maps and standard fonts in `data/` |
+| `electron/wma.js` | Plays WMA in the desktop app: decodes it as you listen and streams WAV to the player through `bookmedia://` (with seeking) |
+| `vendor/wma/` | [@audio/decode-wma](https://github.com/audiojs/decode/tree/master/packages/decode-wma): FFmpeg's WMA decoders compiled to WebAssembly (LGPL-2.1-or-later, see its `LICENSE` and `LICENSE.ffmpeg`; source: FFmpeg `release/7.1` built by that project's `build.sh`), bundled by `npm run vendor:wma` |
 | `vendor/djvu/` | [djvu-rs](https://github.com/matyushkin/djvu-rs) (MIT), the WebAssembly DjVu page renderer, bundled into plain scripts by `npm run vendor:djvu` |
 | `app.js` | UI: rendering, events, storage, folder scanning, online lookups, import/export |
-| `test/` | Unit tests for `lib.js`, `scanner.js`, `audiometa.js` (tiny audio files in `test/fixtures/audio`), `djvu.js` (`test/fixtures/djvu`) and `ai-core.js` |
+| `test/` | Unit tests for `lib.js`, `scanner.js`, `audiometa.js` (tiny audio files in `test/fixtures/audio`), `electron/wma.js`, `djvu.js` (`test/fixtures/djvu`) and `ai-core.js` |
 | `electron/` | Desktop app: window, folder access (read-only, limited to folders you choose), opening files, audio streaming (`bookmedia://`, with seeking); `sync.js` handles Cloud Sync and downloads |
 | `ai-core.js` | AI sorting without provider specifics: builds the request and JSON schema, validates the answers |
 | `electron/ai.js` | AI providers (Anthropic SDK, OpenAI, Gemini, Ollama), encrypted API keys, model lists |

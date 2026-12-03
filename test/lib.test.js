@@ -352,3 +352,10 @@ test("CSV keeps series, favorites and language; Goodreads shelves and series tit
   const row = L.normalizeBook(L.parseCSV(goodreads)[0]);
   assert.deepEqual([row.title, row.series, row.seriesIndex, row.favorite, row.tags], ["The Way of Kings", "The Stormlight Archive", 1, true, ["fantasy"]]);
 });
+
+test("keepTitle: titles the user chose are marked to be kept", () => {
+  assert.equal(L.normalizeBook({ title: "Dune" }).keepTitle, false);
+  assert.equal(L.normalizeBook({ title: "Dune", keepTitle: true }).keepTitle, true);
+  assert.equal(L.normalizeBook({ title: "Dune", keepTitle: "true" }).keepTitle, true);
+  assert.equal(L.normalizeBook({ title: "Dune Messiah" }, L.normalizeBook({ title: "Dune", keepTitle: true })).keepTitle, true);
+});

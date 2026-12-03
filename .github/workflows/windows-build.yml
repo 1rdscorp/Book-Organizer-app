@@ -27,8 +27,9 @@ jobs:
         run: npm test
 
       # No separate NSIS install: scripts/make-installer.js uses the NSIS that electron-builder
-      # downloads while building the portable exe (Chocolatey outages used to break this job).
-      - name: Build installer and portable exe
+      # downloads into its cache (Chocolatey outages used to break this job). No portable exe:
+      # self-extracting, unsigned exes are often flagged by antivirus software.
+      - name: Build installer
         run: npm run dist:win
 
       - name: Upload Windows build
@@ -37,7 +38,6 @@ jobs:
           name: Book-Organizer-Windows
           path: |
             dist/Book-Organizer-Setup-*.exe
-            dist/Book-Organizer-Portable-*.exe
           if-no-files-found: error
 
       - name: Attach to GitHub release (version tags only)
@@ -46,5 +46,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Book Organizer $GITHUB_REF_NAME" --notes "Windows installer and portable app."
-          gh release upload "$GITHUB_REF_NAME" dist/Book-Organizer-Setup-*.exe dist/Book-Organizer-Portable-*.exe --clobber
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Book Organizer $GITHUB_REF_NAME" --notes "Windows installer."
+          gh release upload "$GITHUB_REF_NAME" dist/Book-Organizer-Setup-*.exe --clobber

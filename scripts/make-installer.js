@@ -18,9 +18,8 @@ if (!fs.existsSync(path.join(source, "BookOrganizer.exe"))) {
 const os = require("node:os");
 
 /**
- * electron-builder downloads its own NSIS while building the portable exe (dist:win does that
- * first), so an installed NSIS isn't required — nor a package manager like Chocolatey, whose
- * outages used to fail the Windows build.
+ * NSIS that electron-builder already downloaded into its cache (an installed NSIS isn't required —
+ * nor a package manager like Chocolatey, whose outages used to fail the Windows build).
  */
 function electronBuilderNsis() {
   const caches = [
@@ -41,7 +40,22 @@ function electronBuilderNsis() {
   return found.sort().reverse().map((root) => ({ bin: path.join(root, ...exe), env: { NSISDIR: root } }));
 }
 
-const candidates = [
+/**
+ * Otherwise electron-builder fetches its NSIS (3.0.4.1, checked against its checksum) into that
+ * cache — what it used to do while building the portable exe, which the app no longer ships.
+ */
+async function downloadNsis() {
+  try {
+    const { getMakeNsisPath } = require("app-builder-lib/out/toolsets/windows");
+    const tool = await getMakeNsisPath(null);
+    return [{ bin: tool.path, env: tool.env || {} }];
+  } catch (err) {
+    console.error("Couldn't get electron-builder's NSIS:", err.message);
+    return [];
+  }
+}
+
+const fixed = [
   process.env.MAKENSIS,
   "makensis",
   "C:\\Program Files (x86)\\NSIS\\makensis.exe",
@@ -56,14 +70,22 @@ const args = [
   path.join(root, "build", "installer.nsi"),
 ];
 
-for (const { bin, env } of candidates) {
-  try {
-    execFileSync(bin, args, { stdio: "inherit", cwd: path.join(root, "build"), env: { ...process.env, ...env } });
-    console.log("Installer created:", path.relative(root, out));
-    process.exit(0);
-  } catch (err) {
-    if (err.code !== "ENOENT") { console.error(err.message); process.exit(1); }
+/** Run the first NSIS that exists; true when the installer was made. */
+function tryAll(candidates) {
+  for (const { bin, env } of candidates) {
+    try {
+      execFileSync(bin, args, { stdio: "inherit", cwd: path.join(root, "build"), env: { ...process.env, ...env } });
+      console.log("Installer created:", path.relative(root, out));
+      return true;
+    } catch (err) {
+      if (err.code !== "ENOENT") { console.error(err.message); process.exit(1); }
+    }
   }
+  return false;
 }
-console.error("NSIS (makensis) not found. Install it from https://nsis.sourceforge.io or set MAKENSIS.");
-process.exit(1);
+
+(async () => {
+  if (tryAll(fixed) || tryAll(await downloadNsis())) process.exit(0);
+  console.error("NSIS (makensis) not found. Install it from https://nsis.sourceforge.io or set MAKENSIS.");
+  process.exit(1);
+})();

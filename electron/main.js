@@ -10,6 +10,7 @@ const { Readable } = require("node:stream");
 const Scanner = require("../scanner.js");
 const registerSync = require("./sync.js");
 const registerAI = require("./ai.js");
+const { serveWma } = require("./wma.js");
 
 const ROOT = path.join(__dirname, "..");
 const IS_WIN = process.platform === "win32";
@@ -122,6 +123,8 @@ async function serveMedia(request) {
   if (!full) return new Response("Not found", { status: 404 });
   const st = await fs.stat(full).catch(() => null);
   if (!st || !st.isFile()) return new Response("Not found", { status: 404 });
+  // WMA: decoded here into WAV as it plays (the window's engine has no WMA decoder).
+  if (Scanner.extOf(full) === "wma") return serveWma(request, full);
   const size = st.size;
   const type = MIME[Scanner.extOf(full)] || "application/octet-stream";
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") || "");
@@ -226,6 +229,7 @@ function registerIpc() {
       autoLookup: !!state.autoLookup,
       preferFileData: !!state.preferFileData,
       favorites: !!state.favorites,
+      titleSource: pick(state.titleSource, ["file", "filename"], "file"),
     };
     nativeTheme.themeSource = menuState.theme;
     buildMenu();
@@ -305,7 +309,7 @@ function createWindow() {
 // ---------- Menu bar ----------
 const GROUPS = [["none", "None"], ["genre", "Genre"], ["author", "Author"], ["folder", "Folder"], ["format", "File type"], ["status", "Status"], ["shelf", "Shelf"], ["decade", "Decade"], ["series", "Series"], ["language", "Language"], ["favorite", "Favorites"]];
 const SORTS = [["added", "Recently added"], ["title", "Title"], ["author", "Author (last name)"], ["year", "Year (newest)"], ["rating", "Rating"], ["pages", "Pages"], ["series", "Series (in order)"]];
-let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true, favorites: false };
+let menuState = { view: "grid", group: "none", sort: "added", theme: "system", openWith: "reader", autoLookup: true, preferFileData: true, favorites: false, titleSource: "file" };
 
 function send(cmd, value) {
   const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
@@ -336,6 +340,7 @@ function buildMenu() {
         },
         { type: "separator" },
         { label: "Read Titles && Covers from Book Files", click: () => send("refresh-files") },
+        { label: "Titles from File Names (Books Shown)…", click: () => send("name-titles") },
         { label: "Look Up Missing Books Online", click: () => send("retry-lookup") },
         { type: "separator" },
         { label: "Load Sample Books", click: () => send("sample") },
@@ -382,6 +387,13 @@ function buildMenu() {
         { label: "Cloud Sync && Downloads…", click: () => send("settings", "sync") },
         { label: "AI Assistant…", click: () => send("settings", "ai") },
         { type: "separator" },
+        {
+          label: "Book Titles From",
+          submenu: [
+            { label: "Inside the Book File", type: "radio", checked: menuState.titleSource !== "filename", click: () => send("title-source", "file") },
+            { label: "File Name", type: "radio", checked: menuState.titleSource === "filename", click: () => send("title-source", "filename") },
+          ],
+        },
         { label: "Use Title && Cover from the Book File", type: "checkbox", checked: menuState.preferFileData, click: (item) => send("prefer-file", item.checked) },
         { label: "Look Up Missing Details Online", type: "checkbox", checked: menuState.autoLookup, click: (item) => send("auto-lookup", item.checked) },
         {
@@ -413,7 +425,7 @@ function buildMenu() {
             detail: "Ctrl+O  Add folders\nCtrl+N  Add book\nCtrl+F  Find books\nCtrl+D  Find duplicates\nCtrl+Shift+F  Favorites only\nRight-click a book  Read, favorite, edit, remove cover, delete\nRight-click a text box  Cut, copy, paste\nRight-click the picture in Edit book  Paste or copy a picture\nCtrl+,  Settings\nCtrl+1 / Ctrl+2  Grid / list view\n\nIn the reader:\n← / →  Previous / next\nF  Full screen\nCtrl+ / Ctrl−  Text size or zoom\nEsc  Back to library\n\nAudiobook player:\nSpace  Play / pause\n← / →  Back 15 s / forward 30 s\nMedia keys on your keyboard work too",
           }),
         },
-        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog, read and listen to your books, ebook and audiobook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla).\nDjVu rendering by djvu-rs (MIT)." }) },
+        { label: `About Book Organizer ${app.getVersion()}`, click: () => dialog.showMessageBox({ type: "info", title: "Book Organizer", message: `Book Organizer ${app.getVersion()}`, detail: "Catalog, read and listen to your books, ebook and audiobook folders.\nBook data from Open Library and Google Books.\nPDF rendering by PDF.js (Mozilla).\nDjVu rendering by djvu-rs (MIT).\nWMA decoding by FFmpeg (LGPL-2.1), via @audio/decode-wma." }) },
       ],
     },
   ];

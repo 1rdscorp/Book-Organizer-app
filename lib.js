@@ -11,7 +11,7 @@
     "status", "rating", "shelf", "tags", "notes", "cover", "addedAt", "updatedAt", "id",
     "format", "filePath", "folderId", "fileSize", "lookup", "metaSource", "hideCover", "customCover", "coverStamp",
     "media", "narrator", "duration", "tracks", "chapters",
-    "favorite", "series", "seriesIndex", "language", "description",
+    "favorite", "series", "seriesIndex", "language", "description", "keepTitle",
   ];
   const LOOKUP_STATES = ["", "pending", "matched", "unmatched"];
   /** File types that are audiobooks (played in the built-in audio player when the system can decode them). */
@@ -386,6 +386,9 @@
       duration: audio ? toInt(b.duration, 0, 1e7) : null,
       tracks: audio ? normalizeTracks(b.tracks) : [],
       chapters: audio ? normalizeChapters(b.chapters) : [],
+      // The title and author were chosen by the user (typed, or taken from the file name): automatic
+      // updates (online lookups, re-reading the book files) leave them alone.
+      keepTitle: b.keepTitle === true || b.keepTitle === "true",
       // In the user's Favorites.
       favorite: b.favorite === true || /^(true|1|yes|y)$/i.test(String(b.favorite ?? "").trim()),
       // A book's series ("Discworld") and its number in it (8, or 2.5 for a novella).

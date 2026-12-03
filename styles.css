@@ -670,3 +670,6 @@ body.has-player .progress { bottom: 108px; }
 .series-row .grow { flex: 1; }
 .series-row .series-no { width: 110px; }
 textarea[name="description"] { font-size: 14px; line-height: 1.45; }
+
+/* Edit book: what "Title from file name" would give */
+.online-row .name-preview { flex-basis: 100%; color: var(--text); }
