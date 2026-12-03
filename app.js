@@ -1260,6 +1260,68 @@
 
   const normKey = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+  // ---------- Files moved between (or within) your folders ----------
+  /**
+   * Is a book's file still where the library says? true / false, or null when that can't be told
+   * (its folder isn't reachable from here: an offline network drive, another PC's folder…). Only a
+   * definite false lets a rescan treat the book as moved.
+   */
+  const folderReach = new Map(); // root -> Promise<boolean>, for one scan
+  async function fileStillThere(book) {
+    const folder = folders.find((f) => f.id === book.folderId);
+    if (!folder || !book.filePath.startsWith(folder.name + "/")) return null;
+    if (desktop) {
+      const root = folderPath(folder);
+      if (!root) return null;
+      if (!folderReach.has(root)) {
+        folderReach.set(root, desktop.folderStatus([root]).then(([st]) => !!(st && st.exists && st.granted)).catch(() => false));
+      }
+      if (!(await folderReach.get(root))) return null;
+      const loc = desktopLocation(book);
+      return loc ? (await desktop.fileSize(loc.root, loc.relPath).catch(() => null)) != null : null;
+    }
+    try {
+      const handle = await handleGet(book.folderId);
+      if (!handle || (await handle.queryPermission({ mode: "read" })) !== "granted") return null;
+      await fileInHandle(handle, book.filePath.split("/").slice(1));
+      return true;
+    } catch (err) {
+      return err && err.name === "NotFoundError" ? false : null;
+    }
+  }
+  const fileName = (p) => String(p).split("/").pop().toLowerCase();
+  /**
+   * The book a new-looking file belongs to, if that book's own file is gone: same name, size and
+   * type (moved), or — when `meta` is given — same size and type and the same book (moved and renamed).
+   */
+  async function findMovedBook(newPath, size, format, meta) {
+    const name = fileName(newPath);
+    const guess = normKey(S.parseFilename(newPath).title);
+    const candidates = books.filter((b) => b.filePath && b.filePath !== newPath && !isAudio(b) &&
+      b.fileSize === size && (b.format || "") === (format || "") && (meta
+        ? fileName(b.filePath) !== name && ((meta.fromFile && meta.title && normKey(meta.title) === normKey(b.title)) ||
+          (meta.isbn && meta.isbn === b.isbn) || (size >= 20000 && guess && guess === normKey(S.parseFilename(b.filePath).title)))
+        : fileName(b.filePath) === name));
+    for (const b of candidates) if ((await fileStillThere(b)) === false) return b;
+    return null;
+  }
+  /** An audiobook whose files are now at `paths`: the same file names (in order) and total size. */
+  async function findMovedAudiobook(paths, size) {
+    const names = paths.map(fileName).join("\n");
+    for (const b of books) {
+      if (!isAudio(b) || !b.filePath || b.fileSize !== size || paths.includes(b.filePath)) continue;
+      if (bookPaths(b).map(fileName).join("\n") !== names) continue;
+      if ((await fileStillThere(b)) === false) return b;
+    }
+    return null;
+  }
+  /** Point a book at its file's new place; everything you recorded on it stays. */
+  function relinkBook(book, fields) {
+    const idx = books.indexOf(book);
+    if (idx < 0) return;
+    books[idx] = L.normalizeBook(fields, book);
+  }
+
   /** The page files of "indirect" DjVu books among these files (relPaths), so they aren't added as books of their own. */
   async function djvuComponents(items) {
     const parts = new Set();
@@ -1280,9 +1342,10 @@
   async function importSources(sources, { skipped = [] } = {}) {
     const job = (currentJob = { cancelled: false });
     const newIds = [];
-    let added = 0, linked = 0, already = 0;
+    let added = 0, linked = 0, already = 0, moved = 0;
     const unreachable = skipped.slice(); // folders the caller already knew it couldn't reach
     const knownPaths = new Set(books.flatMap(bookPaths));
+    folderReach.clear();
     for (const src of sources) {
       if (job.cancelled) break;
       const folder = await folderFor(src.name, src.kind === "handle" ? src.handle : null, src.kind === "desktop" ? src.root : null);
@@ -1298,8 +1361,15 @@
         try { file = await item.getFile(); } catch { return; }
         sessionFiles.set(filePath, file);
         knownPaths.add(filePath);
+        // Moved here from another place in your folders? Keep its book (status, notes, position…).
+        const fileMoved = { filePath, folderId: folder.id, fileSize: file.size };
+        let was = await findMovedBook(filePath, file.size, S.extOf(item.relPath), null);
+        if (was) { relinkBook(was, fileMoved); moved++; return; }
         showProgress(`Reading “${item.relPath.split("/").pop()}”… (${added} new so far)`, null);
         const meta = await readBookFile(file, filePath, sourceResolver(src, item.relPath));
+        // …or moved and renamed: same file size and type, and the same book inside.
+        was = await findMovedBook(filePath, file.size, meta.format, meta);
+        if (was) { relinkBook(was, fileMoved); moved++; return; }
         const fileFields = { format: meta.format, filePath, folderId: folder.id, fileSize: file.size };
         const fromFile = { series: meta.series || "", seriesIndex: meta.seriesIndex ?? null, language: meta.language || "", description: meta.description || "" };
 
@@ -1356,6 +1426,7 @@
         added += r.added;
         already += r.already;
         linked += r.extended;
+        moved += r.moved;
       }
       } catch {
         unreachable.push(folder.name); // e.g. a network drive that's offline: carry on with the other folders
@@ -1368,6 +1439,7 @@
     save();
     render();
     const parts = [`${added} new book${added === 1 ? "" : "s"} added`];
+    if (moved) parts.push(`${moved} moved book${moved === 1 ? "" : "s"} found at ${moved === 1 ? "its" : "their"} new place`);
     if (linked) parts.push(`${linked} linked to or added to books already in your library`);
     if (already) parts.push(`${already} already imported`);
     if (unreachable.length) parts.push(`couldn't reach ${unreachable.map((n) => `“${n}”`).join(", ")}`);
@@ -1385,7 +1457,7 @@
    */
   async function importAudiobooks(folder, audioItems, imageItems, knownPaths, job, newIds, addedSoFar) {
     const prefix = folder.name + "/";
-    let added = 0, extended = 0;
+    let added = 0, extended = 0, moved = 0;
     const fresh = audioItems.filter((it) => !knownPaths.has(prefix + it.relPath));
     const alreadyBooks = new Set();
     for (const it of audioItems) {
@@ -1396,7 +1468,7 @@
     const files = [];
     let n = 0;
     for (const it of fresh) {
-      if (job.cancelled) return { added, already: alreadyBooks.size, extended };
+      if (job.cancelled) return { added, already: alreadyBooks.size, extended, moved };
       showProgress(`Reading audiobook tags… ${++n}/${fresh.length} (${addedSoFar} new so far)`, n / fresh.length);
       let file;
       try { file = await it.getFile(); } catch { continue; }
@@ -1411,6 +1483,16 @@
       if (job.cancelled) break;
       const paths = pb.paths.map((p) => prefix + p);
       paths.forEach((p) => knownPaths.add(p));
+      // An audiobook whose files moved here (same file names and size): keep it, with its position.
+      const was = await findMovedAudiobook(paths, pb.size);
+      if (was) {
+        relinkBook(was, {
+          filePath: paths[0], folderId: folder.id, fileSize: pb.size,
+          tracks: was.tracks.length > 1 ? was.tracks.map((t, i) => ({ ...t, path: paths[i] })) : [],
+        });
+        moved++;
+        continue;
+      }
       // More tracks for an audiobook that's already in the library (same book folder)?
       const dir = S.bookDirOf(pb.paths[0]);
       const host = books.find((b) => isAudio(b) && b.folderId === folder.id && b.tracks.length > 1 &&
@@ -1470,7 +1552,7 @@
       if (cover) await storeCover(book.id, cover);
       if (added % 10 === 0) { scheduleSave(); scheduleRender(); }
     }
-    return { added, already: alreadyBooks.size, extended };
+    return { added, already: alreadyBooks.size, extended, moved };
   }
 
   function clearPending(ids) {
