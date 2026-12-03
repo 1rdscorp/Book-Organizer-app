@@ -341,26 +341,70 @@
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
   }
-  let barTimer = null;
-  /** In full screen the toolbar slides away after a moment and comes back when the mouse moves. */
-  function showBar() {
-    const root = ui().root;
-    root.classList.remove("bar-hidden");
+  // Full screen: the toolbar slides away while you read and comes back only when the pointer
+  // reaches the top edge of the screen (or a finger taps there); it hides again once the pointer
+  // moves back down onto the page. The pointer itself hides when it stops moving.
+  const TOP_EDGE = 6; // px from the top of the screen
+  let barTimer = null, cursorTimer = null;
+  const barEl = () => ui().root.querySelector(".reader-bar");
+  function hideBarSoon(delay) {
     clearTimeout(barTimer);
     if (!isFullscreen()) return;
     barTimer = setTimeout(() => {
-      const bar = root.querySelector(".reader-bar");
-      // Stay visible while the pointer is on the toolbar or someone is using it from the keyboard.
-      if (isFullscreen() && !bar.matches(":hover") && !bar.querySelector(":focus-visible")) root.classList.add("bar-hidden");
-    }, 2500);
+      const bar = barEl();
+      // Not while the pointer is on the toolbar or someone is using it from the keyboard.
+      if (isFullscreen() && !bar.matches(":hover") && !bar.contains(document.activeElement)) ui().root.classList.add("bar-hidden");
+    }, delay);
+  }
+  function showBar() {
+    ui().root.classList.remove("bar-hidden");
+    clearTimeout(barTimer);
+  }
+  /** The pointer moved: `y` is its distance from the top of the screen. */
+  function onPointerAt(y) {
+    const root = ui().root;
+    if (!isFullscreen()) return;
+    root.classList.remove("cursor-idle");
+    clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(() => { if (isFullscreen()) root.classList.add("cursor-idle"); }, 2500);
+    if (root.classList.contains("bar-hidden")) {
+      if (y <= TOP_EDGE) showBar();
+    } else if (y <= barEl().offsetHeight + 12) {
+      clearTimeout(barTimer); // on the toolbar (or just below it): keep it
+    } else {
+      hideBarSoon(600);
+    }
+  }
+  const onMouseMove = (e) => onPointerAt(e.clientY);
+  function onTouch(e) {
+    if (!isFullscreen() || !e.touches || !e.touches[0]) return;
+    const y = e.touches[0].clientY;
+    if (y <= 40) showBar();
+    else if (!barEl().contains(e.target)) hideBarSoon(0);
   }
   function onFullscreenChange() {
     const u = ui();
     const on = isFullscreen();
     u.root.classList.toggle("is-fullscreen", on);
+    u.root.classList.remove("cursor-idle");
     u.fullscreen.textContent = on ? "⛶ Exit full screen" : "⛶ Full screen";
     u.fullscreen.setAttribute("aria-pressed", String(on));
     showBar();
+    let hint = u.root.querySelector(".reader-hint");
+    if (on) {
+      // Show the toolbar for a moment, with a hint where to find it again.
+      hideBarSoon(2500);
+      if (!hint) {
+        hint = document.createElement("div");
+        hint.className = "reader-hint";
+        hint.setAttribute("role", "status");
+        u.root.appendChild(hint);
+      }
+      hint.textContent = "Move the pointer to the top of the screen to show the toolbar · Esc leaves full screen";
+      hint.hidden = false;
+      clearTimeout(hint._timer);
+      hint._timer = setTimeout(() => { hint.hidden = true; }, 3500);
+    } else if (hint) hint.hidden = true;
   }
 
   function setPosition(text) { ui().pos.textContent = text; }
@@ -415,7 +459,11 @@
     });
     u.fullscreen.addEventListener("click", toggleFullscreen);
     document.addEventListener("fullscreenchange", onFullscreenChange);
-    u.root.addEventListener("mousemove", showBar);
+    u.root.addEventListener("mousemove", onMouseMove);
+    u.root.addEventListener("touchstart", onTouch, { passive: true });
+    // Tabbing into the toolbar shows it; leaving it lets it hide again.
+    barEl().addEventListener("focusin", () => { if (isFullscreen()) showBar(); });
+    barEl().addEventListener("focusout", () => hideBarSoon(1500));
     document.addEventListener("keydown", onKey);
   }
 
@@ -514,7 +562,9 @@
           else if (onLink) onLink(href, doc);
         });
         doc.addEventListener("keydown", onKey);
-        doc.addEventListener("mousemove", showBar);
+        // Book pages in a frame report the pointer relative to the frame.
+        doc.addEventListener("mousemove", (e) => onPointerAt(frame.getBoundingClientRect().top + e.clientY));
+        doc.addEventListener("touchstart", onTouch, { passive: true });
         if (onScroll) frame.contentWindow.addEventListener("scroll", throttle(onScroll, 400));
         resolve(frame);
       }, { once: true });

@@ -418,7 +418,12 @@ body.reading { overflow: hidden; }
   transition: transform .25s ease, opacity .25s ease;
 }
 .reader.is-fullscreen.bar-hidden .reader-bar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
-.reader.is-fullscreen.bar-hidden { cursor: none; }
+.reader.is-fullscreen.cursor-idle, .reader.is-fullscreen.cursor-idle * { cursor: none; }
+.reader-hint {
+  position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 6; pointer-events: none;
+  background: rgba(0, 0, 0, .72); color: #fff; font-size: 13px; padding: 7px 14px; border-radius: 999px; white-space: nowrap;
+}
+.reader:not(.is-fullscreen) .reader-hint { display: none; }
 #reader-fullscreen { white-space: nowrap; }
 @media (max-width: 700px) {
   .reader-bar { gap: 6px; }
