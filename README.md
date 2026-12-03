@@ -100,7 +100,7 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - **One book, not hundreds of tracks**: a folder of MP3s becomes one audiobook, including books split into `CD 1`, `CD 2`… (or `Disc 1`, `Диск 1`) folders. A folder of separate M4B files becomes one book per file. Tracks play in order by their track and disc numbers, or by name ("Chapter 2" before "Chapter 10").
 - **Details from the tags**: title, author, **narrator**, year, publisher, length and **chapters** are read from the files (ID3 tags in MP3, iTunes tags and chapters in M4B/M4A, Vorbis comments in FLAC/OGG/Opus, WMA tags). The narrator also comes from notes like "Read by …" / "Читает …" in the tags or the folder name, e.g. `Jane Austen - Emma (read by Juliet Stevenson)`.
 - **Covers**: a `cover.jpg` / `folder.jpg` in the book's folder, or the picture inside the file.
-- **🎧 Listen** on the cover (or in the book's details) opens the **player**, docked at the bottom of the window so you can keep browsing:
+- Audiobooks say **To listen** / **Listening** / **Listened** instead of *To read* / *Reading* / *Read*. The **🎧** icon under that (or **🎧 Listen** on the cover, or in the book's details) opens the **player**, docked at the bottom of the window so you can keep browsing:
   - play/pause, back 15 s / forward 30 s, previous/next chapter, a seek bar for the current chapter and a thin bar for the whole book (click it to jump anywhere),
   - the **chapter list** (☰): the chapters inside an M4B/MP3, or the files of a multi-file book,
   - **speed** from 0.75× to 3× (the voice keeps its pitch), the time left at that speed, and volume,
@@ -124,7 +124,7 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
   - PDFs that rely on **standard fonts** they don't embed,
   - **Chinese, Japanese and Korean** text.
 
-  The decoders, fonts and character maps PDF.js needs for these ship with the app, in `vendor/pdfjs/data`, and load only when a PDF needs them. In the sepia and dark themes, scanned pages are tinted too. Click **📖 Read** on a book's cover, or in its details.
+  The decoders, fonts and character maps PDF.js needs for these ship with the app, in `vendor/pdfjs/data`, and load only when a PDF needs them. In the sepia and dark themes, scanned pages are tinted too. Click the **📖** icon under a book's status (*To read*, *Reading*…), **📖 Read** on its cover, or **Read** in its details.
 - The table of contents comes from the book (PDF bookmarks for PDFs), and links inside the book work.
 - Light, sepia and dark reading themes that recolor the pages themselves (PDF page backgrounds and text included) as well as the toolbar. Adjustable text size (or zoom for PDFs and comics), and a serif or sans-serif font.
 - **Full screen** (`⛶` button or the `F` key): the toolbar slides away while you read and comes back only when you move the pointer to the very top of the screen (or tap there); it hides again when you move back down to the page. The pointer hides when you stop moving it. `Esc` leaves full screen.
@@ -189,6 +189,8 @@ In the desktop app, right-clicking a text box (in *Add book* / *Edit book*, the 
 Folders, theme (same as Windows / light / dark), where titles come from (inside the book file, or the file name), title & cover source, online lookups, how books open, and reading theme, font and text size. Open it from **Settings → Preferences…** in the desktop app, or **⋯ → Settings…** in the browser.
 
 ### Catalog
+
+- **Double-click a book** (or select it and press `Enter`) to open *Edit book*; a single click only selects it. On a touch screen, a tap opens it. Under each book's status, **📖** opens the reader and **🎧** starts an audiobook (or opens the file in your usual app, for formats the app can't show).
 
 - **Catalog books** with title, author(s), series and number, ISBN, genre, year, pages, publisher, language, shelf/location, tags, a 1–5 star rating, favorite, description, notes and a cover image. Audiobooks also have a narrator and their length.
 - **ISBN lookup**: type an ISBN and click *Look up* to fill in details from [Open Library](https://openlibrary.org). Covers are fetched automatically when an ISBN is set. Without a cover, the book gets a generated one.

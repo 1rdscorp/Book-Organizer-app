@@ -183,6 +183,19 @@
     </div>`;
   }
 
+  /** The icon under a book's status: 📖 opens the reader, 🎧 starts the player. */
+  function openIconHtml(b, playingId) {
+    if (!b.filePath) return "";
+    const audio = isAudio(b);
+    const inApp = prefs.openWith !== "system" && (audio || window.BookReader.canRead(b.format));
+    const progress = inApp ? window.BookReader.getProgress(b.id) : null;
+    const pct = progress && progress.percent ? ` (${progress.percent}%)` : "";
+    const label = audio
+      ? (playingId === b.id ? "Playing now — show the player" : inApp ? `Listen${pct ? ": continue" + pct : ""}` : "Open in your audio app")
+      : (inApp ? `Read${pct ? ": continue" + pct : ""}` : "Open in your ebook app");
+    return `<span class="open-icon${audio ? " audio" : ""}${playingId === b.id ? " playing" : ""}" role="button" data-read="${esc(b.id)}" title="${esc(label)}" aria-label="${esc(label + ": " + b.title)}">${audio ? "🎧" : "📖"}</span>`;
+  }
+
   let toastTimer;
   function toast(msg, action) {
     const el = $("#toast");
@@ -306,7 +319,7 @@
       : "";
 
     const card = (b) => `
-      <button type="button" class="book${playingId === b.id ? " playing" : ""}" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.title)}">
+      <button type="button" class="book${playingId === b.id ? " playing" : ""}" data-id="${esc(b.id)}" aria-label="${esc(b.title)} — double-click (or press Enter) to edit" title="Double-click to edit">
         ${coverHtml(b)}
         <div class="book-meta">
           <div class="book-title">${esc(b.title)}</div>
@@ -315,7 +328,10 @@
           ${isAudio(b) && (b.narrator || b.duration) ? `<div class="book-extra meta-narrator">🎧 ${esc([b.narrator && "Read by " + b.narrator, b.duration && L.formatDuration(b.duration)].filter(Boolean).join(" · "))}</div>` : ""}
           <div class="book-extra">${esc([b.genre, b.year, b.shelf].filter(Boolean).join(" · "))}</div>
           <div class="book-row">
-            <span class="badge ${b.status}">${L.STATUS_LABELS[b.status]}</span>
+            <div class="status-col">
+              <span class="badge ${b.status}">${esc(L.statusLabel(b))}</span>
+              ${openIconHtml(b, playingId)}
+            </div>
             ${starsHtml(b.rating)}
           </div>
           ${b.tags.length ? `<div class="tags">${b.tags.slice(0, 4).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
@@ -426,6 +442,7 @@
       $("#length-display").value = parts.join(" · ");
     }
     form.elements.status.value = b.status || (prefs.status !== "all" ? prefs.status : "to-read");
+    for (const o of form.elements.status.options) o.textContent = L.statusLabel(book, o.value);
     form.elements.tags.value = (b.tags || []).join(", ");
     setRating(b.rating || 0);
     clearPendingCover();
@@ -2020,7 +2037,7 @@
         books[idx] = L.normalizeBook({ status: "read" }, books[idx]);
         save();
         render();
-        toast(`Finished “${book.title}” — marked as read.`, {
+        toast(`Finished “${book.title}” — marked as listened.`, {
           label: "Undo",
           run: () => { const j = books.findIndex((x) => x.id === book.id); if (j >= 0) { books[j] = L.normalizeBook({ status: before }, books[j]); save(); render(); } },
         });
@@ -2785,7 +2802,7 @@
         <div class="dup-items">${g.books.map((b, bi) => {
           const local = coverUrls.get(b.id);
           const img = local || b.cover;
-          const meta = [b.format ? b.format.toUpperCase() : "No file", formatSize(b.fileSize), b.year, L.STATUS_LABELS[b.status], b.rating ? "★".repeat(b.rating) : ""].filter(Boolean).join(" · ");
+          const meta = [b.format ? b.format.toUpperCase() : "No file", formatSize(b.fileSize), b.year, L.statusLabel(b), b.rating ? "★".repeat(b.rating) : ""].filter(Boolean).join(" · ");
           return `
           <div class="dup-item${bi === 0 ? " best" : ""}" data-id="${esc(b.id)}">
             <div class="dup-thumb" style="--hue:${hueFor(b.title + b.author)}">${img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer" data-cover />` : ""}</div>
@@ -3032,8 +3049,16 @@
         if (b) openBook(b);
         return;
       }
+      // A single click just selects the book; double-click (or Enter, or a tap) opens Edit book.
       const card = e.target.closest(".book");
-      if (card) openDialog(books.find((b) => b.id === card.dataset.id));
+      if (card && (e.detail === 0 || e.pointerType === "touch")) openDialog(books.find((b) => b.id === card.dataset.id));
+    });
+    $("#books").addEventListener("dblclick", (e) => {
+      if (e.target.closest("[data-read], [data-fav]")) return; // double-clicking the 📖/🎧 or ♡ icon
+      const card = e.target.closest(".book");
+      if (!card) return;
+      e.preventDefault();
+      openDialog(books.find((b) => b.id === card.dataset.id));
     });
     $("#status-tabs").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-status]");

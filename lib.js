@@ -5,6 +5,10 @@
 
   const STATUSES = ["to-read", "reading", "read"];
   const STATUS_LABELS = { "to-read": "To read", reading: "Reading", read: "Read" };
+  // Audiobooks are listened to.
+  const AUDIO_STATUS_LABELS = { "to-read": "To listen", reading: "Listening", read: "Listened" };
+  /** "To read" / "To listen"… for this book. */
+  const statusLabel = (b, status = b && b.status) => ((b && b.media === "audio") ? AUDIO_STATUS_LABELS : STATUS_LABELS)[status] || STATUS_LABELS["to-read"];
 
   const FIELDS = [
     "title", "author", "isbn", "genre", "year", "pages", "publisher",
@@ -817,7 +821,7 @@
   }
 
   const api = {
-    STATUSES, STATUS_LABELS, uid, normalizeIsbn, isValidIsbn, parseTags, normalizeBook,
+    STATUSES, STATUS_LABELS, AUDIO_STATUS_LABELS, statusLabel, uid, normalizeIsbn, isValidIsbn, parseTags, normalizeBook,
     filterBooks, sortBooks, groupBooks, uniqueValues, stats, toCSV, parseCSV, mergeBooks, authorSortKey,
     findDuplicates, mergeDuplicateInto, duplicateTitleKey, toIsbn13, mergeLibraries, libraryFingerprint,
     AUDIO_FORMATS, decodeLegacy, decodeText, repairMojibake, cyrillicScore, scriptOf, searchFold, formatDuration,
