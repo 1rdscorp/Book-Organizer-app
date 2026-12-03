@@ -671,6 +671,5 @@ body.has-player .progress { bottom: 108px; }
 .series-row .series-no { width: 110px; }
 textarea[name="description"] { font-size: 14px; line-height: 1.45; }
 
-/* Edit book: "Use the file name" next to the Title label */
-.label-row { display: flex; align-items: baseline; gap: 6px; }
-.label-row .label-action { margin-left: auto; padding: 0; font-size: 13px; }
+/* Edit book: what "Title from file name" would give */
+.online-row .name-preview { flex-basis: 100%; color: var(--text); }

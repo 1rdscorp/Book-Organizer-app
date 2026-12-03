@@ -83,7 +83,7 @@ How it works: Claude is called through Anthropic's official SDK. It uses structu
 - **Junk titles are skipped**: titles that tools leave inside files instead of the book's title — "Document1", "Microsoft Word - draft.docx", "ABBYY FineReader 11", "scan0001", "Untitled-1", "Без названия", a title that is just the author's name, identifiers like `BOOK_FINAL_v2` — and authors like "Admin" or "Пользователь" are ignored, and the file name is used instead.
 - **Titles from file names**: when the file names are better than what's inside the files, take the title from the name:
   - **Settings → Book titles and authors come from → The file name** (*Settings → Book Titles From → File Name* in the desktop app) for every book you add. Switching it offers to rename the books already in your library too.
-  - **📄 Use the file name** next to *Title* in *Edit book*, or right-click a book → **📄 Title from file name**, for one book.
+  - **📄 Title from file name** in *Edit book* (next to *Find title & cover online*; the line below it shows what the file name gives), or right-click a book → **📄 Title from file name**, for one book.
   - **⋯ → Titles from file names (books shown)…** (*File → Titles from File Names…*) for all the books on screen: narrow them with the search box or filters first, e.g. one folder. It shows examples first, and there's **Undo**.
   - The file name's author, series and number (and an audiobook folder's narrator) come along. An audiobook made of several files takes its folder's name.
   - Titles you take from file names, or type yourself in *Edit book*, are kept: online lookups and **Read Titles & Covers from Book Files** don't change them.

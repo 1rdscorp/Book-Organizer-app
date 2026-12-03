@@ -150,7 +150,9 @@
 
         <div class="online-row">
           <button type="button" id="btn-find-online" class="btn">🔎 Find title &amp; cover online</button>
+          <button type="button" id="btn-name-title" class="btn" hidden>📄 Title from file name</button>
           <span class="hint">Searches Open Library and Google Books using the title, author or ISBN.</span>
+          <span class="hint name-preview" id="name-preview" hidden></span>
         </div>
         <div id="candidates" class="candidates" hidden></div>
 
@@ -164,8 +166,7 @@
         </div>
 
         <div class="form-grid">
-          <label class="span-2"><span class="label-row">Title <span class="req" aria-hidden="true">*</span>
-              <button type="button" id="btn-name-title" class="btn link label-action" title="Take the title and author from the book's file name" hidden>📄 Use the file name</button></span>
+          <label class="span-2"><span>Title <span class="req" aria-hidden="true">*</span></span>
             <input name="title" required />
           </label>
           <label class="span-2">Author(s)

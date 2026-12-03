@@ -379,7 +379,17 @@
     $("#candidates").innerHTML = "";
     appliedCandidate = false;
     titleFromNameUsed = false;
-    $("#btn-name-title").hidden = !(book && book.filePath);
+    // "Title from file name": shown for books with a file, with what the name gives.
+    const byName = book && book.filePath ? S.titleFromName(bookPaths(book)) : null;
+    $("#btn-name-title").hidden = !(byName && byName.title);
+    $("#name-preview").hidden = !(byName && byName.title);
+    if (byName && byName.title) {
+      const parts = [`“${byName.title}”`];
+      if (byName.author) parts.push(`by ${byName.author}`);
+      if (byName.series) parts.push(`(${byName.series}${byName.seriesIndex != null ? " #" + byName.seriesIndex : ""})`);
+      $("#name-preview").textContent = `The file name gives: ${parts.join(" ")}`;
+      $("#btn-name-title").title = `Use ${parts.join(" ")} from ${isAudio(book) && book.tracks.length > 1 ? "the folder" : "the file"} name`;
+    }
     $("#file-row").hidden = !(book && book.filePath);
     if (book && book.filePath) {
       $("#file-format").textContent = (book.format || "file").toUpperCase();
