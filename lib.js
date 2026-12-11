@@ -451,20 +451,33 @@
     });
   }
 
+  const collator = typeof Intl !== "undefined" ? new Intl.Collator() : null;
+  /** Same order as a.localeCompare(b), several times faster on big lists. */
+  const compareText = collator ? collator.compare : (a, b) => a.localeCompare(b);
+  // Sorting 100,000 books: each book's sort keys are worked out once, not on every comparison.
+  const byTitle = (a, b) => compareText(a.t, b.t);
   const SORTERS = {
-    added: (a, b) => (b.addedAt || "").localeCompare(a.addedAt || ""),
-    title: (a, b) => titleSortKey(a.title).localeCompare(titleSortKey(b.title)),
-    author: (a, b) => authorSortKey(a.author).localeCompare(authorSortKey(b.author)) || SORTERS.title(a, b),
-    year: (a, b) => (b.year ?? -Infinity) - (a.year ?? -Infinity) || SORTERS.title(a, b),
-    rating: (a, b) => b.rating - a.rating || SORTERS.title(a, b),
-    pages: (a, b) => (b.pages ?? -1) - (a.pages ?? -1) || SORTERS.title(a, b),
+    added: (a, b) => (a.b.addedAt || "") > (b.b.addedAt || "") ? -1 : (a.b.addedAt || "") < (b.b.addedAt || "") ? 1 : 0,
+    title: byTitle,
+    author: (a, b) => compareText(a.a, b.a) || byTitle(a, b),
+    year: (a, b) => (b.b.year ?? -Infinity) - (a.b.year ?? -Infinity) || byTitle(a, b),
+    rating: (a, b) => b.b.rating - a.b.rating || byTitle(a, b),
+    pages: (a, b) => (b.b.pages ?? -1) - (a.b.pages ?? -1) || byTitle(a, b),
     // Books of a series together and in order; books without a series after them.
-    series: (a, b) => (!a.series - !b.series) || titleSortKey(a.series).localeCompare(titleSortKey(b.series)) ||
-      (a.seriesIndex ?? Infinity) - (b.seriesIndex ?? Infinity) || SORTERS.title(a, b),
+    series: (a, b) => (!a.b.series - !b.b.series) || compareText(a.s, b.s) ||
+      (a.b.seriesIndex ?? Infinity) - (b.b.seriesIndex ?? Infinity) || byTitle(a, b),
   };
 
   function sortBooks(books, key) {
-    return books.slice().sort(SORTERS[key] || SORTERS.added);
+    const k = SORTERS[key] ? key : "added";
+    const items = books.map((b) => ({
+      b,
+      t: k === "added" ? "" : titleSortKey(b.title),
+      a: k === "author" ? authorSortKey(b.author) : "",
+      s: k === "series" ? titleSortKey(b.series) : "",
+    }));
+    items.sort(SORTERS[k]);
+    return items.map((x) => x.b);
   }
 
   function uniqueValues(books, field) {
@@ -474,7 +487,7 @@
       if (Array.isArray(v)) v.forEach((x) => x && set.add(x));
       else if (v) set.add(v);
     }
-    return Array.from(set).sort((a, b) => String(a).localeCompare(String(b)));
+    return Array.from(set).sort((a, b) => compareText(String(a), String(b)));
   }
 
   function stats(books) {
@@ -530,8 +543,11 @@
     }
     const keys = Array.from(map.keys()).filter(Boolean);
     if (g.order) keys.sort((a, b) => g.order.indexOf(a) - g.order.indexOf(b));
-    else if (g.sortKey) keys.sort((a, b) => { const x = g.sortKey(a), y = g.sortKey(b); return typeof x === "number" ? x - y : String(x).localeCompare(String(y)); });
-    else keys.sort((a, b) => a.localeCompare(b));
+    else if (g.sortKey) {
+      const sk = new Map(keys.map((k) => [k, g.sortKey(k)])); // worked out once per group, not per comparison
+      keys.sort((a, b) => { const x = sk.get(a), y = sk.get(b); return typeof x === "number" ? x - y : compareText(String(x), String(y)); });
+    }
+    else keys.sort((a, b) => compareText(a, b));
     const groups = keys.map((k) => ({ label: k, books: g.within ? map.get(k).slice().sort(g.within) : map.get(k) }));
     if (map.has("")) groups.push({ label: g.empty, books: map.get(""), empty: true });
     return groups;

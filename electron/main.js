@@ -7,6 +7,8 @@ const fs = require("node:fs/promises");
 const fss = require("node:fs");
 const crypto = require("node:crypto");
 const { Readable } = require("node:stream");
+const os = require("node:os");
+const { Worker } = require("node:worker_threads");
 const Scanner = require("../scanner.js");
 const registerSync = require("./sync.js");
 const registerAI = require("./ai.js");
@@ -14,7 +16,7 @@ const { serveWma } = require("./wma.js");
 
 const ROOT = path.join(__dirname, "..");
 const IS_WIN = process.platform === "win32";
-const MAX_FILES = 100000;
+const MAX_FILES = 2000000;
 const MAX_READ = 16 * 1024 * 1024;
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -71,20 +73,25 @@ async function scanFolder(root) {
     let entries;
     try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return false; }
     let hasAudio = false, childAudio = false;
-    const images = [];
+    const images = [], files = [];
     for (const e of entries) {
-      if (out.length >= MAX_FILES) break;
       if (e.isSymbolicLink()) continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!Scanner.SKIP_DIRS.test(e.name) && (await walk(full, prefix + e.name + "/"))) childAudio = true;
-      } else if (e.isFile() && Scanner.isLibraryFile(e.name)) {
-        const st = await fs.stat(full).catch(() => null);
-        if (st) out.push({ relPath: prefix + e.name, size: st.size });
+      if (e.isFile() && Scanner.isLibraryFile(e.name)) {
+        files.push(e.name);
         if (Scanner.isAudioFile(e.name)) hasAudio = true;
       } else if (e.isFile() && Scanner.isImageFile(e.name)) {
         images.push(e.name);
       }
+    }
+    // File sizes, 32 at a time (much faster than one by one, above all on network drives).
+    for (let i = 0; i < files.length && out.length < MAX_FILES; i += 32) {
+      const part = files.slice(i, i + 32);
+      const stats = await Promise.all(part.map((n) => fs.stat(path.join(dir, n)).catch(() => null)));
+      part.forEach((n, j) => { if (stats[j] && out.length < MAX_FILES) out.push({ relPath: prefix + n, size: stats[j].size }); });
+    }
+    for (const e of entries) {
+      if (out.length >= MAX_FILES) break;
+      if (e.isDirectory() && !e.isSymbolicLink() && !Scanner.SKIP_DIRS.test(e.name) && (await walk(path.join(dir, e.name), prefix + e.name + "/"))) childAudio = true;
     }
     if (hasAudio || childAudio) {
       images.sort((a, b) => Number(Scanner.isCoverImageName(b)) - Number(Scanner.isCoverImageName(a)));
@@ -98,6 +105,76 @@ async function scanFolder(root) {
   await walk(path.resolve(root), "");
   return out;
 }
+
+// ---------- Reading book files on every CPU core ----------
+// Worker threads (electron/meta-worker.js) read titles, authors and covers from book files and tags
+// from audio files. Adding a folder of 100,000 books keeps them all busy; they stop when idle.
+const META_THREADS = Math.max(2, Math.min(16, (os.availableParallelism ? os.availableParallelism() : os.cpus().length) - 1));
+const PER_THREAD = 3; // files each thread works on at once (one waits for the disk while another is parsed)
+const metaPool = {
+  workers: [],
+  queue: [],
+  seq: 0,
+  idleTimer: null,
+  broken: false, // threads can't start on this PC: the window reads the files itself (slower, still works)
+  run(task) {
+    if (this.broken) return Promise.reject(new Error("Background reading unavailable"));
+    return new Promise((resolve, reject) => {
+      this.queue.push({ task: { ...task, id: ++this.seq }, resolve, reject });
+      this.pump();
+    });
+  },
+  spawn() {
+    const w = new Worker(path.join(__dirname, "meta-worker.js"));
+    w.jobs = new Map();
+    w.answered = false;
+    w.on("message", (msg) => {
+      w.answered = true;
+      const job = w.jobs.get(msg.id);
+      if (!job) return;
+      w.jobs.delete(msg.id);
+      clearTimeout(job.timer);
+      if (msg.ok) job.resolve(msg.result); else job.reject(new Error(msg.error));
+      this.pump();
+    });
+    const fail = (err) => {
+      this.workers = this.workers.filter((x) => x !== w);
+      if (!w.answered && !w.timedOut && !w.retired) { // never got going: don't keep starting threads that can't run
+        this.broken = true;
+        for (const job of this.queue.splice(0)) job.reject(new Error("Background reading unavailable"));
+      }
+      for (const job of w.jobs.values()) { clearTimeout(job.timer); job.reject(err instanceof Error ? err : new Error("Reading stopped")); }
+      w.jobs.clear();
+      this.pump();
+    };
+    w.on("error", fail);
+    w.on("exit", (code) => { if (w.jobs.size || code) fail(new Error("Reading stopped")); else this.workers = this.workers.filter((x) => x !== w); });
+    this.workers.push(w);
+    return w;
+  },
+  pump() {
+    clearTimeout(this.idleTimer);
+    while (this.queue.length) {
+      let w = this.workers.reduce((best, x) => (!best || x.jobs.size < best.jobs.size ? x : best), null);
+      if (!w || (w.jobs.size >= 1 && this.workers.length < META_THREADS)) {
+        try { w = this.spawn(); } catch {
+          this.broken = true;
+          for (const job of this.queue.splice(0)) job.reject(new Error("Background reading unavailable"));
+          return;
+        }
+      }
+      if (w.jobs.size >= PER_THREAD) break;
+      const job = this.queue.shift();
+      // A damaged file that never finishes: give up on it (the thread is replaced) after two minutes.
+      job.timer = setTimeout(() => { if (w.jobs.has(job.task.id)) { w.timedOut = true; w.terminate(); } }, 120000);
+      w.jobs.set(job.task.id, job);
+      w.postMessage(job.task);
+    }
+    if (!this.queue.length && this.workers.every((x) => !x.jobs.size)) {
+      this.idleTimer = setTimeout(() => { for (const x of this.workers.splice(0)) { x.retired = true; x.terminate(); } }, 30000);
+    }
+  },
+};
 
 // ---------- Audio streaming ----------
 // The page asks for a URL per audio file (checked against the granted folders); the URL carries a
@@ -190,6 +267,16 @@ function registerIpc() {
       await fh.close();
     }
   });
+
+  // Title, author, cover… of one book file (namePath: its path in the library, for guesses from names).
+  ipcMain.handle("read-meta", (_e, root, relPath, namePath, opts) =>
+    metaPool.run({ op: "meta", full: resolveInside(root, relPath), namePath: String(namePath || relPath), withCover: !!(opts && opts.withCover) }));
+  // Tags of one audio file.
+  ipcMain.handle("read-audio-tags", (_e, root, relPath, opts) => {
+    const full = resolveInside(root, relPath);
+    return metaPool.run({ op: "audio", full, ext: Scanner.extOf(full), withCover: !!(opts && opts.withCover) });
+  });
+  ipcMain.handle("cpu-count", () => META_THREADS);
 
   ipcMain.handle("open-file", async (_e, root, relPath) => {
     try { return await shell.openPath(resolveInside(root, relPath)); } catch (err) { return err.message; }

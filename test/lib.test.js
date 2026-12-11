@@ -359,3 +359,40 @@ test("keepTitle: titles the user chose are marked to be kept", () => {
   assert.equal(L.normalizeBook({ title: "Dune", keepTitle: "true" }).keepTitle, true);
   assert.equal(L.normalizeBook({ title: "Dune Messiah" }, L.normalizeBook({ title: "Dune", keepTitle: true })).keepTitle, true);
 });
+
+test("sorting big libraries keeps the same order as comparing text one pair at a time", () => {
+  // Reference: the sort used before 1.10 (localeCompare on every comparison).
+  const titleKey = (t) => String(t || "").toLowerCase().replace(/^(the|a|an)\s+/, "");
+  const authorKey = (a) => {
+    const first = String(a || "").split(/,|&| and /)[0].trim();
+    const parts = first.split(/\s+/);
+    return (parts.length > 1 ? parts[parts.length - 1] + " " + parts.slice(0, -1).join(" ") : first).toLowerCase();
+  };
+  const byTitle = (a, b) => titleKey(a.title).localeCompare(titleKey(b.title));
+  const ref = {
+    added: (a, b) => (b.addedAt || "").localeCompare(a.addedAt || ""),
+    title: byTitle,
+    author: (a, b) => authorKey(a.author).localeCompare(authorKey(b.author)) || byTitle(a, b),
+    year: (a, b) => (b.year ?? -Infinity) - (a.year ?? -Infinity) || byTitle(a, b),
+    rating: (a, b) => b.rating - a.rating || byTitle(a, b),
+    pages: (a, b) => (b.pages ?? -1) - (a.pages ?? -1) || byTitle(a, b),
+    series: (a, b) => (!a.series - !b.series) || titleKey(a.series).localeCompare(titleKey(b.series)) ||
+      (a.seriesIndex ?? Infinity) - (b.seriesIndex ?? Infinity) || byTitle(a, b),
+  };
+  const words = ["The", "a", "Émile", "zebra", "Ночной", "дозор", "Ёлка", "apple", "Apple", "10", "9", "Война", "über", "An", "café"];
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const books = Array.from({ length: 400 }, (_, i) => L.normalizeBook({
+    title: `${words[rnd(words.length)]} ${words[rnd(words.length)]} ${rnd(50)}`,
+    author: rnd(5) ? `${words[rnd(words.length)]} ${words[rnd(words.length)]}` : "",
+    series: rnd(3) ? "" : words[rnd(words.length)],
+    seriesIndex: rnd(4) ? rnd(9) : null,
+    year: rnd(3) ? 1900 + rnd(120) : null,
+    rating: rnd(6),
+    pages: rnd(4) ? rnd(900) : null,
+    addedAt: new Date(1.7e12 + rnd(1000) * 1000).toISOString(),
+  }));
+  for (const key of Object.keys(ref)) {
+    assert.deepEqual(L.sortBooks(books, key).map((b) => b.id), books.slice().sort(ref[key]).map((b) => b.id), key);
+  }
+});

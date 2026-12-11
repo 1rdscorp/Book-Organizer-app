@@ -8,6 +8,10 @@ contextBridge.exposeInMainWorld("desktop", {
   pathInfo: (paths) => ipcRenderer.invoke("path-info", paths),
   scanFolder: (root) => ipcRenderer.invoke("scan-folder", root),
   readRange: (root, relPath, start, end) => ipcRenderer.invoke("read-range", root, relPath, start, end),
+  // Book details read by background threads (all CPU cores), straight from the file on disk.
+  readMeta: (root, relPath, namePath, opts) => ipcRenderer.invoke("read-meta", root, relPath, namePath, opts),
+  readAudioTags: (root, relPath, opts) => ipcRenderer.invoke("read-audio-tags", root, relPath, opts),
+  cpuCount: () => ipcRenderer.invoke("cpu-count"),
   openFile: (root, relPath) => ipcRenderer.invoke("open-file", root, relPath),
   showInFolder: (root, relPath) => ipcRenderer.invoke("show-in-folder", root, relPath),
   forgetFolder: (root) => ipcRenderer.invoke("forget-folder", root),

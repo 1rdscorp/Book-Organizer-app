@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: blob:; media-src 'self' blob: bookmedia:; frame-src 'self' about: blob:; connect-src 'self' https://openlibrary.org https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: blob:; media-src 'self' blob: bookmedia:; frame-src 'self' about: blob:; connect-src 'self' https://openlibrary.org https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Book Organizer</title>
   <meta name="description" content="Catalog, search and organize your personal book collection." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📚</text></svg>" />
@@ -112,6 +112,7 @@
       </div>
 
       <div id="books" class="books grid"></div>
+      <div id="more-books" class="more-books" hidden><button type="button" class="btn" id="btn-more-books">Show more books</button></div>
       <div id="empty" class="empty" hidden></div>
     </main>
   </div>

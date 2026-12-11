@@ -40,9 +40,12 @@
     writeJson(POS_KEY, all);
     if (progressListener && !silent) progressListener(bookId);
   }
-  function forgetProgress(bookId) {
+  /** Forget the reading position of a book (or of several: an array of ids). */
+  function forgetProgress(bookIds) {
+    const ids = Array.isArray(bookIds) ? bookIds : [bookIds];
     const all = readJson(POS_KEY, {});
-    delete all[bookId];
+    if (!ids.some((id) => id in all)) return;
+    for (const id of ids) delete all[id];
     writeJson(POS_KEY, all);
   }
 

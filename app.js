@@ -8,14 +8,16 @@
   const desktop = window.desktop || null;
   const STORAGE_KEY = "book-organizer:v1";
   const PREFS_KEY = "book-organizer:prefs";
+  const COVER_SEEN_KEY = "book-organizer:cover-seen"; // before 1.10; now in IndexedDB with the library
 
   // ---------- State ----------
-  let repairedOnLoad = false;
-  let books = load();
-  let folders = loadFolders();
+  // The library is read from IndexedDB when the page starts (see loadLibrary at the bottom).
+  let libraryLoaded = false;
+  let books = [];
+  let folders = [];
   // Deleted books/folders ({ id: deletedAt }, folders as "folder:<id>") so deletions reach other synced PCs.
-  let deleted = loadDeleted();
-  let knownIds = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+  let deleted = {};
+  let knownIds = new Set();
   // Per-PC settings that never sync: where each folder is on this PC, and books downloaded to it.
   const FOLDER_PATHS_KEY = "book-organizer:folder-paths";
   const DOWNLOADS_KEY = "book-organizer:downloads";
@@ -33,16 +35,34 @@
   const sessionFiles = new Map(); // filePath -> File picked this session (for "Open file")
 
   // ---------- Storage ----------
+  // The library lives in IndexedDB, one record per book: a save writes only the books that changed
+  // since the last save (100,000 books are ~60 MB — far more than localStorage holds, and too slow
+  // to rewrite whole every few seconds). Versions before 1.10 kept it all in localStorage under
+  // STORAGE_KEY; that copy is moved over on the first start. Books are never changed in place:
+  // an edit puts a new object in `books`, which is how a save tells what changed.
   function storageGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
   function storageSet(key, value) {
     try { localStorage.setItem(key, value); return true; }
     catch { toast("Couldn't save — browser storage is unavailable or full."); return false; }
   }
   function safeParse(s) { try { return JSON.parse(s); } catch { return null; } }
-  function load() {
+  let storeMode = "idb"; // "local": IndexedDB isn't available (some private windows), so localStorage as before
+  const savedRefs = new Map(); // book id -> the book object last written to IndexedDB
+  const orderOf = new Map(); // book id -> its place in the library (records come back from IndexedDB by id)
+  let nextOrder = 0;
+  const repairedIds = new Set();
+  let coverSeen = {}; // book id -> coverStamp of the cover picture this PC has (cloud sync)
+  const tabId = Math.random().toString(36).slice(2);
+  const libraryChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("book-organizer-library") : null;
+
+  const cleanBooks = (list) => (Array.isArray(list) ? list : []).map((b) => L.normalizeBook(repairText(b))).filter((b) => b.title);
+  const cleanFolders = (list) => (Array.isArray(list) ? list : []).filter((f) => f && f.id && f.name);
+  const cleanDeleted = (d) => (d && typeof d === "object" && !Array.isArray(d) ? d : {});
+  /** The library as older versions stored it (and as it's kept when IndexedDB is unavailable). */
+  function readLocalLibrary() {
     const data = safeParse(storageGet(STORAGE_KEY));
-    const list = Array.isArray(data) ? data : Array.isArray(data && data.books) ? data.books : [];
-    return list.map((b) => L.normalizeBook(repairText(b))).filter((b) => b.title);
+    if (!data) return null;
+    return { books: Array.isArray(data) ? data : data.books, folders: data.folders, deleted: data.deleted };
   }
   /** Russian titles imported by older versions could be garbled ("Ìàñòåð è Ìàðãàðèòà"): fix them. */
   function repairText(b) {
@@ -54,16 +74,56 @@
       const fixed = L.repairMojibake(b[k]);
       if (fixed !== b[k]) { out[k] = fixed; changed = true; }
     }
-    if (changed) { out.updatedAt = new Date().toISOString(); repairedOnLoad = true; }
+    if (changed) { out.updatedAt = new Date().toISOString(); repairedIds.add(out.id); }
     return out;
   }
-  function loadFolders() {
-    const data = safeParse(storageGet(STORAGE_KEY));
-    return (data && Array.isArray(data.folders) ? data.folders : []).filter((f) => f && f.id && f.name);
+  async function readIdbLibrary() {
+    const db = await idb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(["books", "library"], "readonly");
+      const recs = tx.objectStore("books").getAll();
+      const state = tx.objectStore("library").get("state");
+      const seen = tx.objectStore("library").get("coverSeen");
+      tx.oncomplete = () => resolve({ records: recs.result || [], state: state.result || null, coverSeen: seen.result || null });
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
   }
-  function loadDeleted() {
-    const data = safeParse(storageGet(STORAGE_KEY));
-    return data && data.deleted && typeof data.deleted === "object" ? data.deleted : {};
+  /** Put the library in memory from IndexedDB (moving an older localStorage library over first). */
+  async function loadLibrary() {
+    const local = readLocalLibrary();
+    try {
+      const { records, state, coverSeen: seen } = await readIdbLibrary();
+      coverSeen = seen && typeof seen === "object" ? seen : safeParse(storageGet(COVER_SEEN_KEY)) || {};
+      savedRefs.clear();
+      orderOf.clear();
+      if (local) {
+        // First start after updating (or an older version ran since): this copy is the newest.
+        books = cleanBooks(local.books);
+        folders = cleanFolders(local.folders);
+        deleted = cleanDeleted(local.deleted);
+        nextOrder = 0;
+        await writeLibrary({ replace: true });
+        try { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(COVER_SEEN_KEY); } catch { /* fine */ }
+      } else {
+        records.sort((a, b) => a.o - b.o);
+        books = cleanBooks(records.map((r) => r.b));
+        folders = cleanFolders(state && state.folders);
+        deleted = cleanDeleted(state && state.deleted);
+        nextOrder = records.length ? records[records.length - 1].o : 0;
+        for (const r of records) orderOf.set(r.id, r.o);
+        for (const b of books) if (!repairedIds.has(b.id)) savedRefs.set(b.id, b);
+      }
+    } catch (err) {
+      console.error("IndexedDB unavailable, using localStorage", err);
+      storeMode = "local";
+      books = cleanBooks(local && local.books);
+      folders = cleanFolders(local && local.folders);
+      deleted = cleanDeleted(local && local.deleted);
+      coverSeen = safeParse(storageGet(COVER_SEEN_KEY)) || {};
+    }
+    knownIds = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+    libraryLoaded = true;
+    if (repairedIds.size) saveLocal();
   }
   /** Record books/folders that disappeared since the last save; a restored one (Undo) beats its deletion. */
   function trackDeletions() {
@@ -84,20 +144,95 @@
     }
     knownIds = present;
   }
+  /**
+   * Write what changed to IndexedDB in one transaction: books that are new or were replaced since
+   * the last write, books that are gone, and the folders/deletions record. With { replace: true }
+   * the stored library is replaced by the one in memory.
+   */
+  function writeLibrary({ replace = false } = {}) {
+    const put = [], present = new Set();
+    for (const b of books) {
+      present.add(b.id);
+      if (replace || savedRefs.get(b.id) !== b) put.push(b);
+    }
+    const del = [];
+    if (!replace) for (const id of savedRefs.keys()) if (!present.has(id)) del.push(id);
+    // Booked as written right away, so the next save doesn't send them again; undone if this one fails.
+    const before = new Map();
+    for (const b of put) {
+      before.set(b.id, savedRefs.get(b.id));
+      savedRefs.set(b.id, b);
+      if (!orderOf.has(b.id)) orderOf.set(b.id, ++nextOrder);
+    }
+    for (const id of del) { before.set(id, savedRefs.get(id)); savedRefs.delete(id); }
+    if (replace) for (const id of Array.from(savedRefs.keys())) if (!present.has(id)) savedRefs.delete(id);
+    // New covers go in the same transaction, so a book and its cover are always saved together
+    // (even when the window is closed in the middle of adding books).
+    const covers = Array.from(coverQueue);
+    coverQueue = new Map();
+    return idb().then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(["books", "library", "covers"], "readwrite");
+      const st = tx.objectStore("books");
+      if (replace) st.clear();
+      for (const b of put) st.put({ id: b.id, o: orderOf.get(b.id), b });
+      for (const id of del) st.delete(id);
+      tx.objectStore("library").put({ version: 4, folders, deleted }, "state");
+      const cst = tx.objectStore("covers");
+      for (const [id, bytes] of covers) cst.put(bytes, id);
+      tx.oncomplete = () => {
+        for (const [id, bytes] of covers) if (coverWaiting.get(id) === bytes) coverWaiting.delete(id);
+        resolve();
+      };
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error("Couldn't save"));
+      if (tx.commit) tx.commit(); // don't wait for this page's next turn (the window may be closing)
+    })).then(() => {
+      if (libraryChannel && (put.length || del.length)) libraryChannel.postMessage({ from: tabId, type: "saved" });
+    }).catch((err) => {
+      for (const [id, ref] of before) { if (ref) savedRefs.set(id, ref); else savedRefs.delete(id); }
+      if (replace) throw err;
+      toast("Couldn't save — browser storage is unavailable or full.");
+    });
+  }
   function saveLocal() {
+    if (!libraryLoaded) return; // never write an empty library over the real one while it loads
     trackDeletions();
-    storageSet(STORAGE_KEY, JSON.stringify({ version: 3, books, folders, deleted }));
+    if (storeMode === "local") storageSet(STORAGE_KEY, JSON.stringify({ version: 3, books, folders, deleted }));
+    else writeLibrary();
+  }
+  let coverSeenTimer = null;
+  function saveCoverSeen() {
+    clearTimeout(coverSeenTimer);
+    coverSeenTimer = setTimeout(() => {
+      if (storeMode === "local") storageSet(COVER_SEEN_KEY, JSON.stringify(coverSeen));
+      else idbRequest("readwrite", (st) => st.put(coverSeen, "coverSeen"), "library").catch(() => {});
+    }, 1000);
+  }
+  /** Another tab saved the library: show its version. */
+  async function reloadLibrary() {
+    if (storeMode !== "idb") return;
+    try {
+      const { records, state } = await readIdbLibrary();
+      records.sort((a, b) => a.o - b.o);
+      books = cleanBooks(records.map((r) => r.b));
+      folders = cleanFolders(state && state.folders);
+      deleted = cleanDeleted(state && state.deleted);
+      savedRefs.clear();
+      for (const r of records) { orderOf.set(r.id, r.o); nextOrder = Math.max(nextOrder, r.o); }
+      for (const b of books) savedRefs.set(b.id, b);
+      knownIds = new Set([...books.map((b) => b.id), ...folders.map((f) => "folder:" + f.id)]);
+      render();
+    } catch { /* keep what's shown */ }
   }
   function save() {
     saveLocal();
-    scheduleSync();
+    if (!importing) scheduleSync(); // a big import syncs once, when it's done
   }
   let saveTimer;
-  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 500); }
+  function scheduleSave(delay = 500) { clearTimeout(saveTimer); saveTimer = setTimeout(save, delay); }
   let renderTimer = null;
-  function scheduleRender() {
+  function scheduleRender(delay = 800) {
     if (renderTimer) return;
-    renderTimer = setTimeout(() => { renderTimer = null; render(); }, 800);
+    renderTimer = setTimeout(() => { renderTimer = null; render(); }, delay);
   }
   function savePrefs() {
     storageSet(PREFS_KEY, JSON.stringify(prefs));
@@ -138,6 +273,24 @@
   /** The files of a book in playing order (one for ebooks and single-file audiobooks). */
   const bookPaths = (b) => (b.tracks && b.tracks.length ? b.tracks.map((t) => t.path) : b.filePath ? [b.filePath] : []);
 
+  // ---------- Finding a book by id (fast with 100,000 books) ----------
+  // id -> position in `books`. Positions are checked on use; when one is out of date (books were
+  // removed or reordered) the index is rebuilt, and an id it doesn't know is looked for the slow way.
+  let idIndex = new Map();
+  function rebuildIdIndex() {
+    idIndex = new Map();
+    books.forEach((b, i) => idIndex.set(b.id, i));
+  }
+  function bookIndex(id) {
+    const i = idIndex.get(id);
+    if (i !== undefined && books[i] && books[i].id === id) return i;
+    const found = books.findIndex((b) => b.id === id);
+    if (found >= 0 || i !== undefined) rebuildIdIndex();
+    return found;
+  }
+  const bookById = (id) => { const i = bookIndex(id); return i >= 0 ? books[i] : undefined; };
+  const hasBook = (id) => bookIndex(id) >= 0;
+
   // ---------- Helpers ----------
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -153,9 +306,13 @@
     if (!n) return "";
     return `<span class="stars-display" aria-label="${n} out of 5 stars">${"★".repeat(n)}<span class="off">${"★".repeat(5 - n)}</span></span>`;
   }
-  const coverUrls = new Map(); // book id -> object URL of the cover taken from the book file
+  // Covers taken from book files are thumbnails in IndexedDB ("covers"). Only the ones on screen are
+  // loaded: coverIds says which books have one, coverUrls holds the ones loaded so far.
+  const coverIds = new Set();
+  const coverUrls = new Map(); // book id -> object URL of its stored cover
+  const LAZY_COVER = "lazy:"; // stored but not loaded yet: fillCovers() loads it once the card is on the page
   function coverHtml(b) {
-    const local = coverUrls.get(b.id) || "";
+    const local = coverUrls.get(b.id) || (coverIds.has(b.id) ? LAZY_COVER : "");
     const online = b.cover || (b.isbn ? `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(b.isbn)}-M.jpg?default=false` : "");
     const img = b.hideCover ? "" : b.customCover && local ? local : local && (prefs.preferFileData || !online) ? local : online || local;
     const loading = b.lookup === "pending" && !img ? " loading" : "";
@@ -179,8 +336,16 @@
       ${isAudio(b) ? `<span class="audio-badge" title="Audiobook">🎧${b.duration ? " " + esc(L.formatDuration(b.duration)) : ""}</span>` : ""}
       <div class="c-title">${esc(b.title)}</div>
       <div class="c-author">${esc(b.author)}</div>
-      ${img ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover />` : ""}
+      ${img === LAZY_COVER ? `<img alt="" data-cover data-cover-id="${esc(b.id)}" />`
+        : img ? `<img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover />` : ""}
     </div>`;
+  }
+
+  /** A small cover picture: the stored one (loaded by fillCovers) or the online one. */
+  function thumbImgHtml(b) {
+    if (coverUrls.has(b.id)) return `<img src="${esc(coverUrls.get(b.id))}" alt="" data-cover />`;
+    if (coverIds.has(b.id)) return `<img alt="" data-cover data-cover-id="${esc(b.id)}" />`;
+    return b.cover ? `<img src="${esc(b.cover)}" alt="" referrerpolicy="no-referrer" data-cover />` : "";
   }
 
   /** The icon under a book's status: 📖 opens the reader, 🎧 starts the player. */
@@ -230,21 +395,26 @@
     };
   }
 
+  let lastRenderMs = 0;
   function render() {
     clearTimeout(renderTimer); renderTimer = null;
+    const t0 = performance.now();
     renderFolders();
     renderStats();
     renderFilterOptions();
     renderBooks();
+    lastRenderMs = performance.now() - t0;
   }
+  /** While books are being added: redraw now and then, less often the longer a redraw takes. */
+  const importRenderDelay = () => Math.min(15000, Math.max(1500, lastRenderMs * 12));
 
   function renderStats() {
     const s = L.stats(books);
     const pct = (n) => (s.total ? (n / s.total) * 100 : 0);
     $("#stats").innerHTML = `
-      <div class="stat"><strong>${s.total}</strong><span>books</span></div>
-      <div class="stat"><strong>${s.authors}</strong><span>authors</span></div>
-      <div class="stat"><strong>${s.byStatus.read}</strong><span>read</span></div>
+      <div class="stat"><strong>${s.total.toLocaleString()}</strong><span>books</span></div>
+      <div class="stat"><strong>${s.authors.toLocaleString()}</strong><span>authors</span></div>
+      <div class="stat"><strong>${s.byStatus.read.toLocaleString()}</strong><span>read</span></div>
       <div class="stat"><strong>${s.pagesRead.toLocaleString()}</strong><span>pages read</span></div>
       <div class="bar" title="Read ${s.byStatus.read} · Reading ${s.byStatus.reading} · To read ${s.byStatus["to-read"]}">
         <i style="width:${pct(s.byStatus.read)}%;background:var(--read)"></i>
@@ -259,7 +429,7 @@
     const counts = { all: s.total, ...s.byStatus };
     const tabs = [["all", "All"], ...L.STATUSES.map((st) => [st, L.STATUS_LABELS[st]])];
     $("#status-tabs").innerHTML = tabs
-      .map(([v, label]) => `<button type="button" role="radio" data-status="${v}" aria-checked="${prefs.status === v}">${label}<span class="n">${counts[v] || 0}</span></button>`)
+      .map(([v, label]) => `<button type="button" role="radio" data-status="${v}" aria-checked="${prefs.status === v}">${label}<span class="n">${(counts[v] || 0).toLocaleString()}</span></button>`)
       .join("");
     const favBtn = $("#filter-fav");
     favBtn.setAttribute("aria-pressed", String(!!prefs.favorites));
@@ -305,20 +475,13 @@
     if (!$("#language-list").children.length) $("#language-list").innerHTML = COMMON_LANGUAGES.map((c) => `<option value="${esc(L.languageName(c))}">`).join("");
   }
 
-  function renderBooks() {
-    const list = L.sortBooks(L.filterBooks(books, currentFilters()), prefs.sort);
-    const container = $("#books");
-    container.className = "books " + prefs.view;
-    $("#sort").value = prefs.sort;
-    $$(".view-toggle button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === prefs.view)));
-
-    const filtered = list.length !== books.length;
-    const playingId = window.AudioPlayer.currentBookId();
-    $("#result-count").textContent = books.length
-      ? filtered ? `Showing ${list.length} of ${books.length} books` : `${books.length} book${books.length === 1 ? "" : "s"}`
-      : "";
-
-    const card = (b) => `
+  // Cards are drawn a page at a time (more as you scroll), so 100,000 books open as fast as 300.
+  const PAGE_SIZE = 300;
+  let renderLimit = PAGE_SIZE;
+  let shownKey = "";
+  let shown = { list: [], count: 0, flat: true };
+  function bookCardHtml(b, playingId) {
+    return `
       <button type="button" class="book${playingId === b.id ? " playing" : ""}" data-id="${esc(b.id)}" aria-label="${esc(b.title)} — double-click (or press Enter) to edit" title="Double-click to edit">
         ${coverHtml(b)}
         <div class="book-meta">
@@ -337,20 +500,79 @@
           ${b.tags.length ? `<div class="tags">${b.tags.slice(0, 4).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
         </div>
       </button>`;
+  }
+  /** "Show more books" under the cards; it also loads itself as you scroll near it. */
+  function updateMoreButton() {
+    const more = $("#more-books");
+    const left = shown.list.length - shown.count;
+    more.hidden = !libraryLoaded || left <= 0;
+    $("#btn-more-books").textContent = `Show more books (${left.toLocaleString()} more)`;
+  }
+  function showMoreBooks() {
+    if (shown.count >= shown.list.length) return;
+    renderLimit = shown.count + PAGE_SIZE;
+    if (shown.flat) {
+      // Add the next page under the cards already there (the list itself is unchanged).
+      const playingId = window.AudioPlayer.currentBookId();
+      const next = shown.list.slice(shown.count, renderLimit);
+      const container = $("#books");
+      container.insertAdjacentHTML("beforeend", next.map((b) => bookCardHtml(b, playingId)).join(""));
+      shown.count += next.length;
+      updateMoreButton();
+      fillCovers(container);
+    } else {
+      renderBooks();
+    }
+  }
+
+  function renderBooks() {
+    const key = JSON.stringify([currentFilters(), prefs.sort, prefs.group, prefs.view]);
+    if (key !== shownKey) { shownKey = key; renderLimit = PAGE_SIZE; } // a new search or view starts at the top
+    const list = L.sortBooks(L.filterBooks(books, currentFilters()), prefs.sort);
+    const container = $("#books");
+    container.className = "books " + prefs.view;
+    $("#sort").value = prefs.sort;
+    $$(".view-toggle button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === prefs.view)));
+
+    const filtered = list.length !== books.length;
+    const playingId = window.AudioPlayer.currentBookId();
+    $("#result-count").textContent = books.length
+      ? filtered ? `Showing ${list.length.toLocaleString()} of ${books.length.toLocaleString()} books` : `${books.length.toLocaleString()} book${books.length === 1 ? "" : "s"}`
+      : "";
+
+    const card = (b) => bookCardHtml(b, playingId);
     $("#group").value = prefs.group;
-    if (prefs.group === "none" || !list.length) {
-      container.innerHTML = list.map(card).join("");
+    let count = 0;
+    if (!libraryLoaded) {
+      container.innerHTML = `<p class="muted">Loading your library…</p>`;
+    } else if (prefs.group === "none" || !list.length) {
+      count = Math.min(list.length, renderLimit);
+      container.innerHTML = list.slice(0, count).map(card).join("");
     } else {
       container.className = "groups";
-      container.innerHTML = L.groupBooks(list, prefs.group).map((g) => `
+      let left = renderLimit;
+      const html = [];
+      for (const g of L.groupBooks(list, prefs.group)) {
+        if (left <= 0) break;
+        const part = g.books.slice(0, left);
+        left -= part.length;
+        count += part.length;
+        html.push(`
         <section class="group">
           <h3 class="group-head${g.empty ? " empty-group" : ""}">${esc(g.label)} <span class="n">${g.books.length}</span></h3>
-          <div class="books ${prefs.view}">${g.books.map(card).join("")}</div>
-        </section>`).join("");
+          <div class="books ${prefs.view}">${part.map(card).join("")}</div>
+        </section>`);
+      }
+      container.innerHTML = html.join("");
     }
+    shown = { list, count, flat: prefs.group === "none" };
+    updateMoreButton();
+    fillCovers(container);
 
     const empty = $("#empty");
-    if (!books.length) {
+    if (!libraryLoaded) {
+      empty.hidden = true;
+    } else if (!books.length) {
       empty.innerHTML = `<h2>Your library is empty</h2>
         <p>Add a folder of ebooks from your computer (or drag folders onto this page), or add a book by hand.<br />
         Titles and covers are filled in from the internet automatically.</p>
@@ -489,7 +711,7 @@
     if (picture && picture.kind === "url") Object.assign(data, { customCover: false, hideCover: false });
     let savedId;
     if (editingId) {
-      const idx = books.findIndex((b) => b.id === editingId);
+      const idx = bookIndex(editingId);
       if (idx < 0) { dialog.close(); return; }
       if (!appliedCandidate && books[idx].lookup === "unmatched") data.lookup = ""; // reviewed by the user
       // A title or author you typed (or took from the file name) stays as you set it.
@@ -533,8 +755,11 @@
     if (pendingCover && pendingCover.kind === "upload") return showCoverPreview(pendingCover.url);
     if (pendingCover && pendingCover.kind === "remove") return showCoverPreview("");
     if (pendingCover && pendingCover.kind === "url") return showCoverPreview(form.elements.cover.value.trim());
-    const book = editingId ? books.find((b) => b.id === editingId) : null;
+    const book = editingId ? bookById(editingId) : null;
     const local = book ? coverUrls.get(book.id) : "";
+    if (book && !local && coverIds.has(book.id)) {
+      loadCoverUrls([book.id]).then(() => { if (editingId === book.id && coverUrls.has(book.id)) refreshCoverPreview(); });
+    }
     const url = form.elements.cover.value.trim();
     if (book && book.customCover && local) return showCoverPreview(local);
     if (/^https?:\/\//i.test(url) && (!book || book.cover === url || !book.hideCover)) return showCoverPreview(url);
@@ -563,19 +788,20 @@
   }
   async function putCoverThumb(id, thumb) {
     try {
-      await coverSet(id, thumb);
+      unqueueCover(id); // an older picture still waiting to be written mustn't overwrite this one
+      const bytes = thumb instanceof Blob ? await thumb.arrayBuffer() : thumb;
+      await coverSet(id, bytes);
       const old = coverUrls.get(id);
       if (old) URL.revokeObjectURL(old);
-      coverUrls.set(id, URL.createObjectURL(thumb));
+      coverUrls.set(id, URL.createObjectURL(coverBlobOf(bytes)));
+      coverIds.add(id);
       stampCover(id, thumb);
     } catch {
       toast("Couldn't save the picture — browser storage may be full or unavailable.");
     }
   }
   function dropCoverThumb(id) {
-    coverDel(id);
-    const url = coverUrls.get(id);
-    if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
+    dropCover(id);
     stampCover(id, null);
   }
   /** A small right-click menu inside a dialog (dialogs sit above the page, so the book menu can't be used). */
@@ -684,7 +910,7 @@
     });
     form.elements.cover.addEventListener("input", () => {
       const url = form.elements.cover.value.trim();
-      const book = editingId ? books.find((b) => b.id === editingId) : null;
+      const book = editingId ? bookById(editingId) : null;
       if (pendingCover && pendingCover.kind !== "upload") clearPendingCover();
       // Typing a new cover link replaces an uploaded picture.
       if (book && book.customCover && /^https?:\/\//i.test(url) && url !== book.cover && !pendingCover) pendingCover = { kind: "url" };
@@ -723,7 +949,7 @@
   function titlesFromNames(ids, { ask = false } = {}) {
     const changes = [];
     for (const id of ids) {
-      const b = books.find((x) => x.id === id);
+      const b = bookById(id);
       if (!b || !b.filePath) continue;
       const n = S.titleFromName(bookPaths(b));
       if (!n || !n.title) continue;
@@ -755,7 +981,7 @@
       label: "Undo",
       run: () => {
         for (const old of before) {
-          const i = books.findIndex((x) => x.id === old.id);
+          const i = bookIndex(old.id);
           if (i >= 0) books[i] = L.normalizeBook(old, books[i]);
         }
         save();
@@ -771,7 +997,7 @@
   }
 
   function toggleFavorite(id, value) {
-    const idx = books.findIndex((b) => b.id === id);
+    const idx = bookIndex(id);
     if (idx < 0) return;
     const on = value == null ? !books[idx].favorite : !!value;
     books[idx] = L.normalizeBook({ favorite: on }, books[idx]);
@@ -782,7 +1008,7 @@
   }
 
   function deleteBook(id) {
-    const idx = books.findIndex((b) => b.id === id);
+    const idx = bookIndex(id);
     if (idx < 0) return;
     const [removed] = books.splice(idx, 1);
     if (window.AudioPlayer.currentBookId() === removed.id) window.AudioPlayer.close();
@@ -797,7 +1023,7 @@
 
   // ---------- Covers: remove / restore ----------
   async function removeCover(id) {
-    const idx = books.findIndex((b) => b.id === id);
+    const idx = bookIndex(id);
     if (idx < 0) return;
     const before = books[idx];
     const thumb = await idbRequest("readonly", (st) => st.get(id), "covers").catch(() => null);
@@ -808,7 +1034,7 @@
     toast(`Removed the cover of “${before.title}”`, {
       label: "Undo",
       run: async () => {
-        const j = books.findIndex((b) => b.id === id);
+        const j = bookIndex(id);
         if (j < 0) return;
         books[j] = L.normalizeBook({ cover: before.cover, hideCover: before.hideCover, customCover: before.customCover }, books[j]);
         if (thumb) {
@@ -822,7 +1048,7 @@
 
   /** Undo a removed cover: show the online cover again and re-read the picture from the book file. */
   async function restoreCover(id) {
-    const idx = books.findIndex((b) => b.id === id);
+    const idx = bookIndex(id);
     if (idx < 0) return;
     books[idx] = L.normalizeBook({ hideCover: false }, books[idx]);
     save();
@@ -832,12 +1058,12 @@
     const file = await getBookFile(book);
     if (!file) return;
     const meta = await readBookFile(file, book.filePath, bookResolver(book));
-    if (meta.coverBlob && (await storeCover(id, meta.coverBlob))) render();
+    if (meta.coverImage && (await storeCover(id, meta.coverImage))) render();
   }
 
   /** Delete a book's file (Recycle Bin, desktop app only) and remove it from the library. */
   async function deleteBookFile(id) {
-    const book = books.find((b) => b.id === id);
+    const book = bookById(id);
     const loc = book && desktopLocation(book);
     if (!loc) return;
     const paths = bookPaths(book);
@@ -871,7 +1097,7 @@
     ctxOpenedAt = Date.now();
     const hasFile = !!book.filePath;
     const inApp = hasFile && prefs.openWith !== "system" && (isAudio(book) || window.BookReader.canRead(book.format));
-    const hasCover = !book.hideCover && !!(coverUrls.get(book.id) || book.cover || book.isbn);
+    const hasCover = !book.hideCover && !!(coverIds.has(book.id) || book.cover || book.isbn);
     const items = [
       hasFile && { act: "open", label: inApp ? (isAudio(book) ? (window.AudioPlayer.currentBookId() === book.id ? "🎧 Playing — show player" : "🎧 Listen") : "📖 Read") : "Open file" },
       hasFile && isAudio(book) && inApp && window.BookReader.getProgress(book.id) && { act: "restart", label: "⏮ Listen from the beginning" },
@@ -906,7 +1132,7 @@
     if (restoreFocus && ctxReturnFocus && document.contains(ctxReturnFocus)) ctxReturnFocus.focus();
   }
   function onContextAction(act) {
-    const book = books.find((b) => b.id === ctxBookId);
+    const book = bookById(ctxBookId);
     closeContextMenu(false);
     if (!book) return;
     switch (act) {
@@ -934,7 +1160,7 @@
     $("#books").addEventListener("contextmenu", (e) => {
       const card = e.target.closest(".book");
       if (!card) return;
-      const book = books.find((b) => b.id === card.dataset.id);
+      const book = bookById(card.dataset.id);
       if (!book) return;
       e.preventDefault();
       // Opened from the keyboard (Menu key / Shift+F10): place it at the card.
@@ -1089,11 +1315,18 @@
   function idb() {
     if (!dbPromise) {
       dbPromise = new Promise((resolve, reject) => {
-        const req = indexedDB.open("book-organizer", 2);
+        const req = indexedDB.open("book-organizer", 3);
         req.onupgradeneeded = () => {
-          for (const name of ["handles", "covers"]) if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name);
+          const db = req.result;
+          for (const name of ["handles", "covers", "library"]) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          if (!db.objectStoreNames.contains("books")) db.createObjectStore("books", { keyPath: "id" }); // { id, o: order, b: book }
         };
-        req.onsuccess = () => resolve(req.result);
+        // Another tab (an older version still open) holds version 2: it closes so this one can upgrade.
+        req.onblocked = () => toast("Close other Book Organizer tabs to finish updating your library.");
+        req.onsuccess = () => {
+          req.result.onversionchange = () => { req.result.close(); dbPromise = null; }; // a newer version (another tab) is upgrading
+          resolve(req.result);
+        };
         req.onerror = () => reject(req.error);
       });
     }
@@ -1116,28 +1349,197 @@
   const coverSet = (key, blob) => idbRequest("readwrite", (st) => st.put(blob, key), "covers");
   const coverDel = (key) => idbRequest("readwrite", (st) => st.delete(key), "covers").catch(() => {});
 
+  /** Which books have a stored cover (the pictures themselves load as their cards are shown). */
   async function loadCoverCache() {
     try {
-      const db = await idb();
-      const [keys, values] = await new Promise((resolve, reject) => {
-        const tx = db.transaction("covers", "readonly");
-        const st = tx.objectStore("covers");
-        const k = st.getAllKeys(), v = st.getAll();
-        tx.oncomplete = () => resolve([k.result, v.result]);
-        tx.onerror = () => reject(tx.error);
-      });
+      const keys = await idbRequest("readonly", (st) => st.getAllKeys(), "covers");
       const ids = new Set(books.map((b) => b.id));
       const orphans = [];
-      keys.forEach((key, i) => {
-        if (ids.has(key)) coverUrls.set(key, URL.createObjectURL(values[i]));
-        else orphans.push(key);
-      });
-      setTimeout(() => orphans.forEach((key) => { if (!books.some((b) => b.id === key)) coverDel(key); }), 15000);
-      if (coverUrls.size) render();
+      for (const key of keys) { if (ids.has(key)) coverIds.add(key); else orphans.push(key); }
+      setTimeout(() => {
+        const now = new Set(books.map((b) => b.id));
+        orphans.forEach((key) => { if (!now.has(key)) coverDel(key); });
+      }, 15000);
+      if (coverIds.size) render();
     } catch { /* IndexedDB unavailable: online covers only */ }
   }
+  const coverWaiting = new Map(); // book id -> thumbnail not written to IndexedDB yet (written in batches)
+  const coverLoads = new Map(); // book id -> promise, while its cover loads
+  /** Object URLs of these books' stored covers, loading the ones not loaded yet in one go. */
+  async function loadCoverUrls(ids) {
+    const need = ids.filter((id) => coverIds.has(id) && !coverUrls.has(id) && !coverLoads.has(id));
+    if (need.length) {
+      const job = (async () => {
+        const fromDb = [];
+        for (const id of need) {
+          const w = coverWaiting.get(id);
+          if (w) coverUrls.set(id, URL.createObjectURL(coverBlobOf(w))); else fromDb.push(id);
+        }
+        if (!fromDb.length) return;
+        const db = await idb();
+        const blobs = await new Promise((resolve, reject) => {
+          const tx = db.transaction("covers", "readonly");
+          const st = tx.objectStore("covers");
+          const reqs = fromDb.map((id) => st.get(id));
+          tx.oncomplete = () => resolve(reqs.map((r) => r.result));
+          tx.onerror = tx.onabort = () => reject(tx.error);
+        });
+        fromDb.forEach((id, i) => {
+          if (coverUrls.has(id)) return;
+          if (blobs[i]) coverUrls.set(id, URL.createObjectURL(coverBlobOf(blobs[i])));
+          else if (!coverWaiting.has(id)) coverIds.delete(id);
+        });
+      })().catch(() => {});
+      for (const id of need) coverLoads.set(id, job);
+      job.then(() => need.forEach((id) => coverLoads.delete(id)));
+    }
+    await Promise.all(ids.map((id) => coverLoads.get(id)).filter(Boolean));
+    return ids.map((id) => coverUrls.get(id) || "");
+  }
+  /** Load the stored covers of the cards (or other pictures) just put on the page. */
+  function fillCovers(root) {
+    const imgs = $$("img[data-cover-id]:not([src])", root);
+    if (!imgs.length) return;
+    loadCoverUrls(Array.from(new Set(imgs.map((i) => i.dataset.coverId)))).then(() => {
+      for (const img of imgs) {
+        const url = coverUrls.get(img.dataset.coverId);
+        if (url) img.src = url; else img.remove();
+      }
+    });
+  }
+  /** A new cover for a book: shown at once, written to IndexedDB with others (one write per batch). */
+  let coverQueue = new Map(); // book id -> thumbnail not sent to IndexedDB yet
+  let coverBatchTimer = null;
+  let coverWrites = Promise.resolve(); // settles when every write sent so far is done
+  function putCover(id, thumb) {
+    coverWaiting.set(id, thumb);
+    coverQueue.set(id, thumb);
+    coverIds.add(id);
+    const old = coverUrls.get(id);
+    if (old) { URL.revokeObjectURL(old); coverUrls.delete(id); }
+    if (coverQueue.size >= 64) flushCovers();
+    else if (!coverBatchTimer) coverBatchTimer = setTimeout(flushCovers, 1000);
+  }
+  function flushCovers() {
+    clearTimeout(coverBatchTimer);
+    coverBatchTimer = null;
+    const items = Array.from(coverQueue);
+    coverQueue = new Map();
+    if (items.length) {
+      const write = idbRequest("readwrite", (st) => { for (const [id, blob] of items) st.put(blob, id); }, "covers")
+        .then(() => { for (const [id, blob] of items) if (coverWaiting.get(id) === blob) coverWaiting.delete(id); })
+        .catch(() => { /* storage full: they stay shown for this session */ });
+      coverWrites = Promise.all([coverWrites, write]);
+    }
+    return coverWrites;
+  }
+  /** While books are added faster than their covers are written, wait for the writes to catch up. */
+  async function coverRoom() {
+    while (coverWaiting.size > 2000) await flushCovers();
+  }
+  /** A cover about to be written that mustn't be any more (a newer picture, or none). */
+  function unqueueCover(id) {
+    coverWaiting.delete(id);
+    coverQueue.delete(id);
+  }
+  /** Forget a book's stored cover (the book was deleted, or its picture removed). */
+  function dropCover(id) {
+    unqueueCover(id);
+    coverIds.delete(id);
+    coverDel(id);
+    const url = coverUrls.get(id);
+    if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
+  }
 
-  async function makeThumbnail(blob, maxW = 360, maxH = 540) {
+  // Thumbnails are made by background workers (one per spare CPU core) so the window stays quick
+  // while thousands of covers come in; where workers can't run, the window makes them itself.
+  // They're JPEG bytes (an ArrayBuffer), stored as such in IndexedDB: 100,000 Blobs would each
+  // become a file of its own on disk and stay in memory until the page happens to clean up.
+  function thumbWorkerMain() {
+    self.onmessage = async (e) => {
+      const { id, src, type, maxW, maxH } = e.data;
+      try {
+        const bmp = await createImageBitmap(src instanceof Blob ? src : new Blob([src], { type: type || "image/jpeg" }));
+        let bytes = null;
+        if (bmp.width >= 40 && bmp.height >= 40) {
+          const scale = Math.min(1, maxW / bmp.width, maxH / bmp.height);
+          const canvas = new OffscreenCanvas(Math.max(1, Math.round(bmp.width * scale)), Math.max(1, Math.round(bmp.height * scale)));
+          canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+          bytes = await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 })).arrayBuffer();
+        }
+        bmp.close();
+        self.postMessage({ id, bytes }, bytes ? [bytes] : []);
+      } catch (err) {
+        self.postMessage({ id, error: String((err && err.message) || err) });
+      }
+    };
+  }
+  const THUMB_WORKER_JOBS = 400; // then the worker is replaced by a fresh one (frees what it held)
+  const thumbPool = {
+    workers: null,
+    url: "",
+    broken: typeof Worker !== "function" || typeof OffscreenCanvas !== "function",
+    jobs: new Map(),
+    seq: 0,
+    spawn() {
+      const w = new Worker(this.url);
+      Object.assign(w, { busy: 0, used: 0 });
+      w.onmessage = (e) => {
+        const job = this.jobs.get(e.data.id);
+        if (!job) return;
+        this.jobs.delete(e.data.id);
+        w.busy--;
+        if (e.data.error) job.reject(new Error(e.data.error)); else job.resolve(e.data.bytes);
+        if (w.used >= THUMB_WORKER_JOBS && !w.busy && this.workers) {
+          w.terminate();
+          this.workers[this.workers.indexOf(w)] = this.spawn();
+        }
+      };
+      w.onerror = (e) => { e.preventDefault(); this.fail(); };
+      return w;
+    },
+    start() {
+      const size = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
+      this.url = URL.createObjectURL(new Blob([`(${thumbWorkerMain.toString()})()`], { type: "text/javascript" }));
+      this.workers = Array.from({ length: size }, () => this.spawn());
+    },
+    fail() {
+      this.broken = true;
+      for (const w of this.workers || []) w.terminate();
+      this.workers = null;
+      for (const job of this.jobs.values()) job.retry();
+      this.jobs.clear();
+    },
+    /** JPEG bytes of a thumbnail of `image` (a Blob, or { bytes, type }), or null for a picture too small to be a cover. */
+    make(image, maxW, maxH) {
+      if (!this.broken && !this.workers) { try { this.start(); } catch { this.broken = true; } }
+      const here = () => thumbBytesHere(image, maxW, maxH);
+      if (this.broken) return here();
+      // A worker that has done its share takes no more (it's replaced once its last job is back).
+      const open = this.workers.filter((x) => x.used < THUMB_WORKER_JOBS);
+      const w = (open.length ? open : this.workers).reduce((a, b) => (b.busy < a.busy ? b : a));
+      return new Promise((resolve, reject) => {
+        const id = ++this.seq;
+        this.jobs.set(id, { resolve, reject, retry: () => here().then(resolve, reject) });
+        w.busy++;
+        w.used++;
+        if (image instanceof Blob) w.postMessage({ id, src: image, maxW, maxH });
+        else w.postMessage({ id, src: image.bytes, type: image.type, maxW, maxH });
+      });
+    },
+  };
+  /** A cover picture as a Blob, whichever way it was kept (older versions stored Blobs). */
+  const coverBlobOf = (v) => (!v ? null : v instanceof Blob ? v : new Blob([v], { type: "image/jpeg" }));
+  const coverBytesOf = async (v) => new Uint8Array(v instanceof Blob ? await v.arrayBuffer() : v);
+  const thumbBytes = (image, maxW = 360, maxH = 540) => thumbPool.make(image, maxW, maxH);
+  /** A thumbnail as a Blob (for pictures shown in the Edit book window). */
+  const makeThumbnail = async (blob, maxW = 360, maxH = 540) => coverBlobOf(await thumbBytes(blob, maxW, maxH));
+  async function thumbBytesHere(image, maxW, maxH) {
+    const blob = image instanceof Blob ? image : new Blob([image.bytes], { type: image.type || "image/jpeg" });
+    const thumb = await makeThumbnailHere(blob, maxW, maxH);
+    return thumb ? thumb.arrayBuffer() : null;
+  }
+  async function makeThumbnailHere(blob, maxW, maxH) {
     const bmp = await createImageBitmap(blob);
     try {
       if (bmp.width < 40 || bmp.height < 40) return null; // placeholder pixels, not a real cover
@@ -1151,14 +1553,12 @@
       bmp.close();
     }
   }
-  async function storeCover(bookId, blob) {
+  /** Make a thumbnail of a book's cover picture (a Blob, or { bytes, type }) and keep it (written to IndexedDB in batches). */
+  async function storeCover(bookId, image) {
     try {
-      const thumb = await makeThumbnail(blob);
+      const thumb = await thumbBytes(image);
       if (!thumb) return false;
-      await coverSet(bookId, thumb);
-      const old = coverUrls.get(bookId);
-      if (old) URL.revokeObjectURL(old);
-      coverUrls.set(bookId, URL.createObjectURL(thumb));
+      putCover(bookId, thumb);
       stampCover(bookId, thumb);
       return true;
     } catch {
@@ -1168,13 +1568,10 @@
   /** After the undo window, drop stored covers and reading positions of books that are gone. */
   function cleanupRemoved(ids) {
     setTimeout(() => {
-      for (const id of ids) {
-        if (books.some((b) => b.id === id)) continue; // undone
-        coverDel(id);
-        const url = coverUrls.get(id);
-        if (url) { URL.revokeObjectURL(url); coverUrls.delete(id); }
-        window.BookReader.forgetProgress(id);
-      }
+      const present = new Set(books.map((b) => b.id));
+      const gone = ids.filter((id) => !present.has(id)); // not undone
+      for (const id of gone) dropCover(id);
+      window.BookReader.forgetProgress(gone);
     }, 8000);
   }
 
@@ -1182,21 +1579,26 @@
 
   /** Title, author, ISBN... and the cover, read from inside the book file (PDFs via PDF.js). */
   async function readBookFile(file, filePath, resolveFile = null) {
-    const meta = await S.extractMetadata(file, filePath, { withCover: true });
-    meta.coverBlob = meta.cover ? new Blob([meta.cover.bytes], { type: meta.cover.type }) : null;
+    let meta = null;
+    // Desktop app: a background thread reads the file straight from disk (see electron/meta-worker.js).
+    if (desktop && desktop.readMeta && file instanceof DesktopFile && file.start === 0) {
+      meta = await desktop.readMeta(file.root, file.relPath, filePath, { withCover: true }).catch(() => null);
+    }
+    if (!meta) meta = await S.extractMetadata(file, filePath, { withCover: true });
+    meta.coverImage = meta.cover || null; // { bytes, type }, or a Blob for PDF/DjVu pages drawn below
     if (meta.format === "djvu" || meta.format === "djv") {
       try {
-        const info = await withTimeout(window.BookReader.djvuInfo(file, { resolveFile }), 30000);
-        if (info.cover) meta.coverBlob = info.cover;
+        const info = await inDrawSlot("djvu", () => withTimeout(window.BookReader.djvuInfo(file, { resolveFile }), 30000));
+        if (info.cover) meta.coverImage = info.cover;
         if (info.pages) meta.pages = info.pages;
       } catch { /* damaged DjVu, or the reader isn't available: keep what we have */ }
     }
     if (meta.format === "pdf") {
       try {
-        const info = await withTimeout(window.BookReader.pdfInfo(file), 30000);
+        const info = await inDrawSlot("pdf", () => withTimeout(window.BookReader.pdfInfo(file), 30000));
         if (!meta.fromFile && info.title) { meta.title = info.title; meta.fromFile = true; }
         if (!meta.author && info.author) meta.author = info.author;
-        if (info.cover) meta.coverBlob = info.cover;
+        if (info.cover) meta.coverImage = info.cover;
         if (info.pages) meta.pages = info.pages;
         if (!meta.isbn && info.isbn) meta.isbn = info.isbn;
         if (!meta.description && info.description) meta.description = info.description;
@@ -1330,10 +1732,12 @@
   }
 
   // ---------- Import pipeline ----------
+  let libraryReady = null; // set at startup: resolves once the library is loaded
   let importChain = Promise.resolve();
   let currentJob = null;
+  let importing = false; // adding books from folders right now (saves and redraws less often meanwhile)
   function enqueueImport(sources, opts) {
-    importChain = importChain.then(() => importSources(sources, opts)).catch((err) => {
+    importChain = importChain.then(() => libraryReady).then(() => importSources(sources, opts)).catch((err) => {
       console.error(err);
       toast("Import stopped: " + err.message);
       hideProgress();
@@ -1381,52 +1785,129 @@
     }
   }
   const fileName = (p) => String(p).split("/").pop().toLowerCase();
+  /** Run fn(item) for every item, `limit` at a time. */
+  async function eachLimit(items, limit, fn) {
+    let next = 0;
+    const lane = async () => { while (next < items.length) await fn(items[next++]); };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, lane));
+  }
+  // How many files are read at once while adding folders. The desktop app has background threads
+  // (one per CPU core, several files each); in a browser the reads only overlap waiting for the disk.
+  let importLanes = 6;
+  if (desktop && desktop.cpuCount) desktop.cpuCount().then((n) => { importLanes = Math.max(4, Math.min(48, (Number(n) || 2) * 3)); }).catch(() => {});
+  // PDF and DjVu covers are drawn by the window itself: a few at a time (more would only queue up
+  // there, and each open book takes memory).
+  const drawSlots = { pdf: { free: 3, queue: [] }, djvu: { free: 2, queue: [] } };
+  async function inDrawSlot(kind, fn) {
+    const slot = drawSlots[kind];
+    if (slot.free > 0) slot.free--;
+    else await new Promise((resolve) => slot.queue.push(resolve));
+    try { return await fn(); } finally {
+      const next = slot.queue.shift();
+      if (next) next(); else slot.free++;
+    }
+  }
+
+  /**
+   * Lookups made once when an import starts, so each new file is checked against 100,000 books at
+   * once: books with a file by size (moved files), books without one by ISBN and by title + author
+   * (a paper copy cataloged by hand). `claimed`: books already matched to a file in this import.
+   */
+  function importIndex() {
+    const bySize = new Map(), audioBySize = new Map(), twinIsbn = new Map(), twinName = new Map();
+    for (const b of books) {
+      if (b.filePath) addTo(isAudio(b) ? audioBySize : bySize, b.fileSize, b.id);
+      else {
+        if (b.isbn) addTo(twinIsbn, b.isbn, b.id);
+        addTo(twinName, normKey(b.title) + "|" + normKey(b.author), b.id);
+      }
+    }
+    return { bySize, audioBySize, twinIsbn, twinName, claimed: new Set() };
+  }
+  function addTo(map, key, value) {
+    const list = map.get(key);
+    if (list) list.push(value); else map.set(key, [value]);
+  }
+  /** A book without a file that this file is a copy of (the first one in the library, as before). */
+  function findTwin(ix, meta) {
+    const ids = [
+      ...((meta.isbn && ix.twinIsbn.get(meta.isbn)) || []),
+      ...((meta.author && ix.twinName.get(normKey(meta.title) + "|" + normKey(meta.author))) || []),
+    ];
+    let best = -1;
+    for (const id of ids) {
+      const i = bookIndex(id);
+      if (i >= 0 && !books[i].filePath && (best < 0 || i < best)) best = i;
+    }
+    return best >= 0 ? books[best] : null;
+  }
   /**
    * The book a new-looking file belongs to, if that book's own file is gone: same name, size and
    * type (moved), or — when `meta` is given — same size and type and the same book (moved and renamed).
    */
-  async function findMovedBook(newPath, size, format, meta) {
+  async function findMovedBook(ix, newPath, size, format, meta) {
+    const ids = ix.bySize.get(size);
+    if (!ids) return null;
     const name = fileName(newPath);
     const guess = normKey(S.parseFilename(newPath).title);
-    const candidates = books.filter((b) => b.filePath && b.filePath !== newPath && !isAudio(b) &&
+    const candidates = ids.map(bookById).filter((b) => b && b.filePath && b.filePath !== newPath && !isAudio(b) &&
       b.fileSize === size && (b.format || "") === (format || "") && (meta
         ? fileName(b.filePath) !== name && ((meta.fromFile && meta.title && normKey(meta.title) === normKey(b.title)) ||
           (meta.isbn && meta.isbn === b.isbn) || (size >= 20000 && guess && guess === normKey(S.parseFilename(b.filePath).title)))
         : fileName(b.filePath) === name));
-    for (const b of candidates) if ((await fileStillThere(b)) === false) return b;
+    for (const b of candidates) {
+      if (ix.claimed.has(b.id)) continue;
+      if ((await fileStillThere(b)) === false && !ix.claimed.has(b.id)) { ix.claimed.add(b.id); return b; }
+    }
     return null;
   }
   /** An audiobook whose files are now at `paths`: the same file names (in order) and total size. */
-  async function findMovedAudiobook(paths, size) {
+  async function findMovedAudiobook(ix, paths, size) {
     const names = paths.map(fileName).join("\n");
-    for (const b of books) {
-      if (!isAudio(b) || !b.filePath || b.fileSize !== size || paths.includes(b.filePath)) continue;
+    for (const id of ix.audioBySize.get(size) || []) {
+      const b = bookById(id);
+      if (!b || !isAudio(b) || !b.filePath || b.fileSize !== size || paths.includes(b.filePath) || ix.claimed.has(b.id)) continue;
       if (bookPaths(b).map(fileName).join("\n") !== names) continue;
-      if ((await fileStillThere(b)) === false) return b;
+      if ((await fileStillThere(b)) === false && !ix.claimed.has(b.id)) { ix.claimed.add(b.id); return b; }
     }
     return null;
   }
   /** Point a book at its file's new place; everything you recorded on it stays. */
   function relinkBook(book, fields) {
-    const idx = books.indexOf(book);
+    const idx = bookIndex(book.id);
     if (idx < 0) return;
-    books[idx] = L.normalizeBook(fields, book);
+    books[idx] = L.normalizeBook(fields, books[idx]);
+  }
+  /** A new book's cover: kept on this PC and, with sync on, shared with your other PCs. */
+  function keepNewCover(id, thumb, stamp) {
+    putCover(id, thumb);
+    coverSeen[id] = stamp;
+    saveCoverSeen();
+    if (sync.enabled) coverBytesOf(thumb).then((bytes) => desktop.syncWriteCover(id, bytes)).catch(() => {});
+  }
+  /** Tags of an audio file (desktop app: read by a background thread straight from disk). */
+  function readAudioTags(file, relPath, withCover) {
+    const here = () => A.readAudioMetadata(file, S.extOf(relPath), withCover ? { withCover: true } : undefined);
+    if (desktop && desktop.readAudioTags && file instanceof DesktopFile && file.start === 0) {
+      return desktop.readAudioTags(file.root, file.relPath, { withCover }).then((r) => r.tags || {}, here);
+    }
+    return here();
   }
 
   /** The page files of "indirect" DjVu books among these files (relPaths), so they aren't added as books of their own. */
   async function djvuComponents(items) {
     const parts = new Set();
-    for (const item of items) {
+    await eachLimit(items, importLanes, async (item) => {
       try {
         const file = await item.getFile();
         const head = new Uint8Array(await file.slice(0, 32).arrayBuffer());
         // "AT&T" "FORM" size "DJVM" "DIRM" size flags: bit 7 set = bundled (all in one file).
-        if (String.fromCharCode(...head.subarray(12, 16)) !== "DJVM" || (head[24] & 0x80)) continue;
+        if (String.fromCharCode(...head.subarray(12, 16)) !== "DJVM" || (head[24] & 0x80)) return;
         const st = await window.DjvuInfo.readStructure(file);
         const dir = item.relPath.includes("/") ? item.relPath.slice(0, item.relPath.lastIndexOf("/") + 1) : "";
         for (const f of st.files) parts.add(dir + f.name);
       } catch { /* not readable: import it as it is */ }
-    }
+    });
     return parts;
   }
 
@@ -1436,107 +1917,135 @@
     let added = 0, linked = 0, already = 0, moved = 0;
     const unreachable = skipped.slice(); // folders the caller already knew it couldn't reach
     const knownPaths = new Set(books.flatMap(bookPaths));
+    const ix = importIndex();
     folderReach.clear();
-    for (const src of sources) {
-      if (job.cancelled) break;
-      const folder = await folderFor(src.name, src.kind === "handle" ? src.handle : null, src.kind === "desktop" ? src.root : null);
-      showProgress(`Scanning “${folder.name}”…`, null);
-      // Audio files are collected first: the tracks of one audiobook become one book. DjVu files
-      // wait too: a book kept as one file per page ("indirect") must not become a book per page.
-      const audioItems = [], imageItems = [], djvuItems = [];
-      // One ebook file → a book (or the file of a book you already cataloged by hand).
-      const importEbook = async (item) => {
-        const filePath = folder.name + "/" + item.relPath;
-        if (knownPaths.has(filePath)) { already++; return; }
-        let file;
-        try { file = await item.getFile(); } catch { return; }
-        sessionFiles.set(filePath, file);
-        knownPaths.add(filePath);
-        // Moved here from another place in your folders? Keep its book (status, notes, position…).
-        const fileMoved = { filePath, folderId: folder.id, fileSize: file.size };
-        let was = await findMovedBook(filePath, file.size, S.extOf(item.relPath), null);
-        if (was) { relinkBook(was, fileMoved); moved++; return; }
-        showProgress(`Reading “${item.relPath.split("/").pop()}”… (${added} new so far)`, null);
-        const meta = await readBookFile(file, filePath, sourceResolver(src, item.relPath));
-        // …or moved and renamed: same file size and type, and the same book inside.
-        was = await findMovedBook(filePath, file.size, meta.format, meta);
-        if (was) { relinkBook(was, fileMoved); moved++; return; }
-        const fileFields = { format: meta.format, filePath, folderId: folder.id, fileSize: file.size };
-        const fromFile = { series: meta.series || "", seriesIndex: meta.seriesIndex ?? null, language: meta.language || "", description: meta.description || "" };
-
-        // A physical copy you already cataloged by hand? Attach the file to it instead of duplicating.
-        const twin = books.find((b) => !b.filePath && ((meta.isbn && b.isbn === meta.isbn) ||
-          (meta.author && normKey(b.title) === normKey(meta.title) && normKey(b.author) === normKey(meta.author))));
-        if (twin) {
-          const extra = {};
-          for (const [k, v] of Object.entries(fromFile)) if (v != null && v !== "" && !twin[k]) extra[k] = v;
-          if (extra.series == null) delete extra.seriesIndex;
-          books[books.indexOf(twin)] = L.normalizeBook({ ...fileFields, ...extra }, twin);
-          if (meta.coverBlob && !twin.hideCover && !twin.customCover && !coverUrls.has(twin.id)) await storeCover(twin.id, meta.coverBlob);
-          linked++;
-          return;
-        }
-        // Settings → "Book titles come from: the file name".
-        const byName = prefs.titleSource === "filename" ? S.titleFromName([filePath]) : null;
-        if (byName && byName.series) Object.assign(fromFile, { series: byName.series, seriesIndex: byName.seriesIndex });
-        const book = L.normalizeBook({
-          ...fileFields,
-          ...fromFile,
-          title: (byName && byName.title) || meta.title || file.name.replace(/\.[^.]+$/, ""),
-          author: byName ? byName.author || meta.author : meta.author,
-          keepTitle: !!(byName && byName.title),
-          isbn: meta.isbn,
-          year: meta.year,
-          publisher: meta.publisher,
-          pages: meta.pages,
-          genre: meta.genreHint || S.classifyGenre(meta.subjects).genre,
-          status: "to-read",
-          lookup: prefs.autoLookup ? "pending" : "",
-          metaSource: byName && byName.title ? "filename" : meta.fromFile ? "file" : "filename",
-        });
-        books.push(book);
-        newIds.push(book.id);
-        if (meta.coverBlob) await storeCover(book.id, meta.coverBlob);
-        added++;
-        if (added % 20 === 0) { scheduleSave(); scheduleRender(); }
-        showProgress(`Scanning “${folder.name}”… ${added} new book${added === 1 ? "" : "s"}`, null);
-      };
-      try {
-      for await (const item of walkSource(src)) {
+    importing = true;
+    // Saved every few seconds (only the new books are written) and redrawn now and then meanwhile.
+    let lastSave = performance.now();
+    const onAdded = () => {
+      added++;
+      if (performance.now() - lastSave > 5000) { lastSave = performance.now(); save(); }
+      scheduleRender(importRenderDelay());
+    };
+    try {
+      for (const src of sources) {
         if (job.cancelled) break;
-        if (item.image) { if (imageItems.length < 20000) imageItems.push(item); continue; }
-        if (S.isAudioFile(item.relPath)) { audioItems.push(item); continue; }
-        if (/\.djvu?$/i.test(item.relPath)) { djvuItems.push(item); continue; }
-        await importEbook(item);
-      }
-      if (djvuItems.length && !job.cancelled) {
-        const parts = await djvuComponents(djvuItems);
-        for (const item of djvuItems) {
-          if (job.cancelled) break;
-          if (!parts.has(item.relPath)) await importEbook(item);
+        const folder = await folderFor(src.name, src.kind === "handle" ? src.handle : null, src.kind === "desktop" ? src.root : null);
+        showProgress(`Scanning “${folder.name}”…`, null);
+        // Audio files are collected first: the tracks of one audiobook become one book. DjVu files
+        // wait too: a book kept as one file per page ("indirect") must not become a book per page.
+        const ebookItems = [], audioItems = [], imageItems = [], djvuItems = [];
+        let done = 0, total = 0, lastShown = 0;
+        const progress = (force) => {
+          if (!force && performance.now() - lastShown < 200) return;
+          lastShown = performance.now();
+          showProgress(`Adding books from “${folder.name}”… ${added.toLocaleString()} new (${done.toLocaleString()} of ${total.toLocaleString()} files read)`, total ? done / total : null);
+        };
+        // One ebook file → a book (or the file of a book you already cataloged by hand).
+        const importEbook = async (item) => {
+          if (job.cancelled) return;
+          try {
+            const filePath = folder.name + "/" + item.relPath;
+            if (knownPaths.has(filePath)) { already++; return; }
+            let file;
+            try { file = await item.getFile(); } catch { return; }
+            sessionFiles.set(filePath, file);
+            knownPaths.add(filePath);
+            // Moved here from another place in your folders? Keep its book (status, notes, position…).
+            const fileMoved = { filePath, folderId: folder.id, fileSize: file.size };
+            let was = await findMovedBook(ix, filePath, file.size, S.extOf(item.relPath), null);
+            if (was) { relinkBook(was, fileMoved); moved++; return; }
+            const meta = await readBookFile(file, filePath, sourceResolver(src, item.relPath));
+            // …or moved and renamed: same file size and type, and the same book inside.
+            was = await findMovedBook(ix, filePath, file.size, meta.format, meta);
+            if (was) { relinkBook(was, fileMoved); moved++; return; }
+            const fileFields = { format: meta.format, filePath, folderId: folder.id, fileSize: file.size };
+            const fromFile = { series: meta.series || "", seriesIndex: meta.seriesIndex ?? null, language: meta.language || "", description: meta.description || "" };
+
+            // A physical copy you already cataloged by hand? Attach the file to it instead of duplicating.
+            const twin = findTwin(ix, meta);
+            if (twin) {
+              const extra = {};
+              for (const [k, v] of Object.entries(fromFile)) if (v != null && v !== "" && !twin[k]) extra[k] = v;
+              if (extra.series == null) delete extra.seriesIndex;
+              books[bookIndex(twin.id)] = L.normalizeBook({ ...fileFields, ...extra }, twin);
+              linked++;
+              if (meta.coverImage && !twin.hideCover && !twin.customCover && !coverIds.has(twin.id)) await storeCover(twin.id, meta.coverImage);
+              return;
+            }
+            await coverRoom();
+            const thumb = meta.coverImage ? await thumbBytes(meta.coverImage).catch(() => null) : null;
+            const coverStamp = thumb ? new Date().toISOString() : "";
+            // Settings → "Book titles come from: the file name".
+            const byName = prefs.titleSource === "filename" ? S.titleFromName([filePath]) : null;
+            if (byName && byName.series) Object.assign(fromFile, { series: byName.series, seriesIndex: byName.seriesIndex });
+            const book = L.normalizeBook({
+              ...fileFields,
+              ...fromFile,
+              title: (byName && byName.title) || meta.title || file.name.replace(/\.[^.]+$/, ""),
+              author: byName ? byName.author || meta.author : meta.author,
+              keepTitle: !!(byName && byName.title),
+              isbn: meta.isbn,
+              year: meta.year,
+              publisher: meta.publisher,
+              pages: meta.pages,
+              genre: meta.genreHint || S.classifyGenre(meta.subjects).genre,
+              status: "to-read",
+              lookup: prefs.autoLookup ? "pending" : "",
+              metaSource: byName && byName.title ? "filename" : meta.fromFile ? "file" : "filename",
+              coverStamp,
+            });
+            books.push(book);
+            newIds.push(book.id);
+            if (thumb) keepNewCover(book.id, thumb, coverStamp);
+            onAdded();
+          } catch (err) {
+            console.error("Couldn't add", item.relPath, err); // one bad file never stops the rest
+          } finally {
+            done++;
+            progress();
+          }
+        };
+        try {
+          for await (const item of walkSource(src)) {
+            if (job.cancelled) break;
+            if (item.image) { if (imageItems.length < 20000) imageItems.push(item); continue; }
+            if (S.isAudioFile(item.relPath)) { audioItems.push(item); continue; }
+            if (/\.djvu?$/i.test(item.relPath)) djvuItems.push(item); else ebookItems.push(item);
+          }
+          total = ebookItems.length + djvuItems.length;
+          progress(true);
+          await eachLimit(ebookItems, importLanes, importEbook);
+          if (djvuItems.length && !job.cancelled) {
+            const parts = await djvuComponents(djvuItems);
+            const whole = djvuItems.filter((item) => !parts.has(item.relPath));
+            done += djvuItems.length - whole.length;
+            await eachLimit(whole, importLanes, importEbook);
+          }
+          if (audioItems.length && !job.cancelled) {
+            const r = await importAudiobooks(folder, audioItems, imageItems, knownPaths, job, newIds, ix, onAdded, () => added);
+            already += r.already;
+            linked += r.extended;
+            moved += r.moved;
+          }
+        } catch {
+          unreachable.push(folder.name); // e.g. a network drive that's offline: carry on with the other folders
+          continue;
         }
+        folder.lastScanAt = new Date().toISOString();
       }
-      if (audioItems.length && !job.cancelled) {
-        const r = await importAudiobooks(folder, audioItems, imageItems, knownPaths, job, newIds, added);
-        added += r.added;
-        already += r.already;
-        linked += r.extended;
-        moved += r.moved;
-      }
-      } catch {
-        unreachable.push(folder.name); // e.g. a network drive that's offline: carry on with the other folders
-        continue;
-      }
-      folder.lastScanAt = new Date().toISOString();
+    } finally {
+      importing = false;
     }
     // Organize automatically the first time books come in from folders.
     if (added && prefs.group === "none") { prefs.group = "genre"; savePrefs(); }
+    await flushCovers();
     save();
     render();
-    const parts = [`${added} new book${added === 1 ? "" : "s"} added`];
+    const parts = [`${added.toLocaleString()} new book${added === 1 ? "" : "s"} added`];
     if (moved) parts.push(`${moved} moved book${moved === 1 ? "" : "s"} found at ${moved === 1 ? "its" : "their"} new place`);
     if (linked) parts.push(`${linked} linked to or added to books already in your library`);
-    if (already) parts.push(`${already} already imported`);
+    if (already) parts.push(`${already.toLocaleString()} already imported`);
     if (unreachable.length) parts.push(`couldn't reach ${unreachable.map((n) => `“${n}”`).join(", ")}`);
     toast(parts.join(", ") + ".");
     currentJob = null;
@@ -1550,36 +2059,51 @@
    * folders included) or per single-file book (M4B). New tracks in a folder that's already a book
    * are added to that book.
    */
-  async function importAudiobooks(folder, audioItems, imageItems, knownPaths, job, newIds, addedSoFar) {
+  async function importAudiobooks(folder, audioItems, imageItems, knownPaths, job, newIds, ix, onAdded, addedSoFar) {
     const prefix = folder.name + "/";
-    let added = 0, extended = 0, moved = 0;
+    let extended = 0, moved = 0;
     const fresh = audioItems.filter((it) => !knownPaths.has(prefix + it.relPath));
     const alreadyBooks = new Set();
-    for (const it of audioItems) {
-      if (!knownPaths.has(prefix + it.relPath)) continue;
-      const b = books.find((x) => bookPaths(x).includes(prefix + it.relPath));
-      if (b) alreadyBooks.add(b.id);
+    if (fresh.length < audioItems.length) {
+      const owner = new Map(); // file path -> the book it belongs to
+      for (const b of books) for (const p of bookPaths(b)) owner.set(p, b.id);
+      for (const it of audioItems) {
+        const id = knownPaths.has(prefix + it.relPath) && owner.get(prefix + it.relPath);
+        if (id) alreadyBooks.add(id);
+      }
     }
-    const files = [];
-    let n = 0;
-    for (const it of fresh) {
-      if (job.cancelled) return { added, already: alreadyBooks.size, extended, moved };
-      showProgress(`Reading audiobook tags… ${++n}/${fresh.length} (${addedSoFar} new so far)`, n / fresh.length);
+    // Tags of every new track, several at a time (the desktop app reads them on every CPU core).
+    const files = new Array(fresh.length);
+    let n = 0, lastShown = 0;
+    await eachLimit(fresh.map((it, i) => [it, i]), importLanes, async ([it, i]) => {
+      if (job.cancelled) return;
       let file;
-      try { file = await it.getFile(); } catch { continue; }
+      try { file = await it.getFile(); } catch { return; }
       sessionFiles.set(prefix + it.relPath, file);
       let tags = {};
-      try { tags = await withTimeout(A.readAudioMetadata(file, S.extOf(it.relPath)), 20000); } catch { /* untagged or unreadable: names are used */ }
-      files.push({ relPath: it.relPath, size: file.size, tags, file });
-    }
-    const plan = S.planAudiobooks(files, { images: imageItems.map((i) => i.relPath), rootName: folder.name });
-    const byPath = new Map(files.map((f) => [f.relPath, f]));
+      try { tags = (await withTimeout(readAudioTags(file, it.relPath, false), 20000)) || {}; } catch { /* untagged or unreadable: names are used */ }
+      files[i] = { relPath: it.relPath, size: file.size, tags, file };
+      n++;
+      if (performance.now() - lastShown > 200) {
+        lastShown = performance.now();
+        showProgress(`Reading audiobook tags… ${n.toLocaleString()}/${fresh.length.toLocaleString()} (${addedSoFar().toLocaleString()} new so far)`, n / fresh.length);
+      }
+    });
+    if (job.cancelled) return { already: alreadyBooks.size, extended, moved };
+    const tagged = files.filter(Boolean);
+    const plan = S.planAudiobooks(tagged, { images: imageItems.map((i) => i.relPath), rootName: folder.name });
+    const byPath = new Map(tagged.map((f) => [f.relPath, f]));
+    const imageByPath = new Map(imageItems.map((i) => [i.relPath, i]));
+    // This folder's audiobooks in several files, by their book folder (new tracks may belong to one).
+    const hosts = new Map();
+    for (const b of books) if (isAudio(b) && b.folderId === folder.id && b.tracks.length > 1) addTo(hosts, S.bookDirOf(b.filePath.slice(prefix.length)), b.id);
+    const coverJobs = [];
     for (const pb of plan) {
       if (job.cancelled) break;
       const paths = pb.paths.map((p) => prefix + p);
       paths.forEach((p) => knownPaths.add(p));
       // An audiobook whose files moved here (same file names and size): keep it, with its position.
-      const was = await findMovedAudiobook(paths, pb.size);
+      const was = await findMovedAudiobook(ix, paths, pb.size);
       if (was) {
         relinkBook(was, {
           filePath: paths[0], folderId: folder.id, fileSize: pb.size,
@@ -1590,13 +2114,12 @@
       }
       // More tracks for an audiobook that's already in the library (same book folder)?
       const dir = S.bookDirOf(pb.paths[0]);
-      const host = books.find((b) => isAudio(b) && b.folderId === folder.id && b.tracks.length > 1 &&
+      const host = (hosts.get(dir) || []).map(bookById).find((b) => b && isAudio(b) && b.folderId === folder.id && b.tracks.length > 1 &&
         S.bookDirOf(b.filePath.slice(prefix.length)) === dir && (!pb.fromTags || normKey(b.title) === normKey(pb.title)));
       if (host) {
         const tracks = host.tracks.concat(paths.map((p, i) => ({ path: p, title: pb.trackTitles[i], duration: pb.trackDurations[i] })))
           .sort((a, b) => S.naturalCompare(a.path, b.path));
-        const idx = books.indexOf(host);
-        books[idx] = L.normalizeBook({ tracks, filePath: tracks[0].path, duration: tracks.reduce((t, x) => t + (x.duration || 0), 0), fileSize: (host.fileSize || 0) + pb.size }, host);
+        books[bookIndex(host.id)] = L.normalizeBook({ tracks, filePath: tracks[0].path, duration: tracks.reduce((t, x) => t + (x.duration || 0), 0), fileSize: (host.fileSize || 0) + pb.size }, host);
         extended++;
         continue;
       }
@@ -1629,33 +2152,37 @@
       });
       books.push(book);
       newIds.push(book.id);
-      added++;
-      // Cover: a picture in the book's folder (cover.jpg…), else the picture inside the first file.
+      if (multi) addTo(hosts, dir, book.id);
+      coverJobs.push({ book, pb });
+      onAdded();
+    }
+    // Covers: a picture in the book's folder (cover.jpg…), else the picture inside the first file.
+    await eachLimit(coverJobs, importLanes, async ({ book, pb }) => {
+      if (job.cancelled) return;
       let cover = null;
-      const img = pb.image && imageItems.find((i) => i.relPath === pb.image);
+      const img = pb.image && imageByPath.get(pb.image);
       if (img) {
         try {
           const f = await img.getFile();
           const ext = S.extOf(img.relPath);
-          cover = new Blob([await f.arrayBuffer()], { type: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : ext === "bmp" ? "image/bmp" : "image/jpeg" });
+          cover = { bytes: new Uint8Array(await f.arrayBuffer()), type: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : ext === "bmp" ? "image/bmp" : "image/jpeg" };
         } catch { /* unreadable picture */ }
       }
       if (!cover) {
         const first = byPath.get(pb.paths[0]);
         try {
-          const meta = first && (await withTimeout(A.readAudioMetadata(first.file, S.extOf(first.relPath), { withCover: true }), 20000));
-          if (meta && meta.cover) cover = new Blob([meta.cover.bytes], { type: meta.cover.type });
+          const meta = first && (await withTimeout(readAudioTags(first.file, first.relPath, true), 20000));
+          if (meta && meta.cover) cover = meta.cover;
         } catch { /* no picture */ }
       }
       if (cover) await storeCover(book.id, cover);
-      if (added % 10 === 0) { scheduleSave(); scheduleRender(); }
-    }
-    return { added, already: alreadyBooks.size, extended, moved };
+    });
+    return { already: alreadyBooks.size, extended, moved };
   }
 
   function clearPending(ids) {
     const set = new Set(ids);
-    for (const b of books) if (set.has(b.id) && b.lookup === "pending") b.lookup = "";
+    books = books.map((b) => (set.has(b.id) && b.lookup === "pending" ? { ...b, lookup: "" } : b));
     save();
     render();
   }
@@ -1665,15 +2192,16 @@
     const job = (currentJob = { cancelled: false });
     const queue = ids.slice();
     const total = queue.length;
-    let done = 0, matched = 0, errors = 0, consecutiveErrors = 0;
-    for (const id of ids) { const b = books.find((x) => x.id === id); if (b) b.lookup = "pending"; }
+    let done = 0, matched = 0, errors = 0, consecutiveErrors = 0, lastSave = performance.now();
+    const want = new Set(ids);
+    books = books.map((b) => (want.has(b.id) && b.lookup !== "pending" ? { ...b, lookup: "pending" } : b));
     render();
     showProgress(`Finding titles & covers online… 0/${total}`, 0);
 
     async function worker() {
       while (queue.length && !job.cancelled) {
         const id = queue.shift();
-        const book = books.find((b) => b.id === id);
+        const book = bookById(id);
         if (!book) { done++; continue; }
         let match = null, failed = false;
         try {
@@ -1683,13 +2211,13 @@
           failed = true; errors++;
           if (++consecutiveErrors >= 6) job.cancelled = true; // offline or blocked: stop hammering
         }
-        const idx = books.findIndex((b) => b.id === id); // may have been edited or deleted meanwhile
+        const idx = bookIndex(id); // may have been edited or deleted meanwhile
         if (idx >= 0) books[idx] = applyMatch(books[idx], match, failed);
         done++;
         if (match) matched++;
-        showProgress(`Finding titles & covers online… ${done}/${total}`, done / total);
-        scheduleSave();
-        scheduleRender();
+        showProgress(`Finding titles & covers online… ${done.toLocaleString()}/${total.toLocaleString()}`, done / total);
+        if (performance.now() - lastSave > 5000) { lastSave = performance.now(); save(); } else scheduleSave();
+        scheduleRender(Math.max(800, importRenderDelay() / 2));
       }
     }
     await Promise.all([worker(), worker(), worker()]);
@@ -2007,14 +2535,14 @@
       getUrl: () => trackUrl(book, i),
     }));
     const online = book.cover || (book.isbn ? `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(book.isbn)}-M.jpg?default=false` : "");
-    const cover = book.hideCover ? "" : coverUrls.get(book.id) || online;
+    const cover = book.hideCover ? "" : (await loadCoverUrls([book.id]))[0] || online;
     let lastPercent = -1;
     await window.AudioPlayer.open(book, tracks, {
       cover,
       release: (url) => { if (url.startsWith("blob:")) URL.revokeObjectURL(url); },
       onOpenExternal: desktopLocation(book) || localCopy(book) ? () => openBookFile(book) : null,
       onShowBook: () => {
-        const b = books.find((x) => x.id === book.id);
+        const b = bookById(book.id);
         if (!b) return;
         const card = document.querySelector(`.book[data-id="${CSS.escape(b.id)}"]`);
         if (card) { card.scrollIntoView({ block: "center", behavior: "smooth" }); card.focus({ preventScroll: true }); }
@@ -2022,7 +2550,7 @@
       },
       onProgress: (percent) => { if (percent !== lastPercent) { lastPercent = percent; scheduleRender(); } },
       onDurations: (durations) => {
-        const idx = books.findIndex((x) => x.id === book.id);
+        const idx = bookIndex(book.id);
         if (idx < 0) return;
         const b = books[idx];
         const total = durations.reduce((a, d) => a + d, 0);
@@ -2031,7 +2559,7 @@
         if (Math.abs((b.duration || 0) - total) > 2) { books[idx] = L.normalizeBook(patch, b); scheduleSave(); scheduleRender(); }
       },
       onFinished: () => {
-        const idx = books.findIndex((x) => x.id === book.id);
+        const idx = bookIndex(book.id);
         if (idx < 0 || books[idx].status === "read") return;
         const before = books[idx].status;
         books[idx] = L.normalizeBook({ status: "read" }, books[idx]);
@@ -2039,7 +2567,7 @@
         render();
         toast(`Finished “${book.title}” — marked as listened.`, {
           label: "Undo",
-          run: () => { const j = books.findIndex((x) => x.id === book.id); if (j >= 0) { books[j] = L.normalizeBook({ status: before }, books[j]); save(); render(); } },
+          run: () => { const j = bookIndex(book.id); if (j >= 0) { books[j] = L.normalizeBook({ status: before }, books[j]); save(); render(); } },
         });
       },
       onClose: () => scheduleRender(),
@@ -2056,16 +2584,21 @@
     const list = books.filter((b) => b.filePath);
     if (!list.length) { toast("No books from folders yet — add a folder first."); return; }
     const job = (currentJob = { cancelled: false });
-    let done = 0, changed = 0, covers = 0, missing = 0;
-    for (const b of list) {
-      if (job.cancelled) break;
-      showProgress(`Reading titles & covers from book files… ${done}/${list.length}`, done / list.length);
-      const file = await getBookFile(b);
+    let done = 0, changed = 0, covers = 0, missing = 0, lastShown = 0, lastSave = performance.now();
+    showProgress(`Reading titles & covers from book files… 0/${list.length.toLocaleString()}`, 0);
+    // Several files at a time (the desktop app reads them on every CPU core).
+    await eachLimit(list, importLanes, async (b) => {
+      if (job.cancelled) return;
+      const file = await getBookFile(b).catch(() => null);
       done++;
-      if (!file) { missing++; continue; }
-      const meta = await readBookFile(file, b.filePath, bookResolver(b));
-      const idx = books.findIndex((x) => x.id === b.id);
-      if (idx < 0) continue;
+      if (performance.now() - lastShown > 200) {
+        lastShown = performance.now();
+        showProgress(`Reading titles & covers from book files… ${done.toLocaleString()}/${list.length.toLocaleString()}`, done / list.length);
+      }
+      if (!file) { missing++; return; }
+      const meta = await readBookFile(file, b.filePath, bookResolver(b)).catch(() => null);
+      const idx = bookIndex(b.id);
+      if (!meta || idx < 0) return;
       const cur = books[idx];
       const patch = {};
       if (isAudio(cur)) {
@@ -2085,10 +2618,12 @@
       if (!cur.series && meta.series) Object.assign(patch, { series: meta.series, seriesIndex: meta.seriesIndex ?? null });
       if (Object.keys(patch).some((k) => k !== "metaSource")) changed++;
       if (Object.keys(patch).length) books[idx] = L.normalizeBook(patch, cur);
-      if (meta.coverBlob && !cur.hideCover && !cur.customCover && (await storeCover(b.id, meta.coverBlob))) covers++;
-      if (done % 10 === 0) { scheduleSave(); scheduleRender(); }
-    }
+      if (meta.coverImage && !cur.hideCover && !cur.customCover && (await storeCover(b.id, meta.coverImage))) covers++;
+      if (performance.now() - lastSave > 5000) { lastSave = performance.now(); save(); }
+      scheduleRender(importRenderDelay());
+    });
     currentJob = null;
+    await flushCovers();
     save();
     render();
     hideProgress();
@@ -2153,9 +2688,6 @@
   // the copy in the sync folder and written back. Google Drive for desktop syncs that file
   // between PCs. Covers travel as separate JPEGs in the same folder.
   const SYNC_POLL_MS = 20000;
-  const COVER_SEEN_KEY = "book-organizer:cover-seen";
-  const coverSeen = safeParse(storageGet(COVER_SEEN_KEY)) || {};
-  const saveCoverSeen = () => storageSet(COVER_SEEN_KEY, JSON.stringify(coverSeen));
   const ipcMessage = (err) => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 
   function scheduleSync(delay = 1500) {
@@ -2169,7 +2701,12 @@
   function applyMerged(m) {
     const folderKey = () => folders.map((f) => f.id + "=" + (f.path || "")).sort().join("|");
     const before = folderKey();
-    books = m.books;
+    // Books that didn't change keep their object, so only the changed ones are written to disk.
+    const mine = new Map(books.map((b) => [b.id, b]));
+    books = m.books.map((b) => {
+      const cur = mine.get(b.id);
+      return cur && cur.updatedAt === b.updatedAt && JSON.stringify(cur) === JSON.stringify(b) ? cur : b;
+    });
     folders = m.folders;
     deleted = m.deleted;
     window.BookReader.importProgress(m.progress);
@@ -2239,17 +2776,16 @@
         if (coverSeen[b.id] === b.coverStamp) continue;
         const bytes = await desktop.syncReadCover(b.id).catch(() => null);
         if (!bytes) continue; // not synced to this PC yet: try again next time
-        const blob = new Blob([bytes], { type: "image/jpeg" });
-        try { await coverSet(b.id, blob); } catch { continue; }
+        const jpeg = new Uint8Array(bytes).slice().buffer; // stored as bytes, like covers made here
+        unqueueCover(b.id);
+        try { await coverSet(b.id, jpeg); } catch { continue; }
         const old = coverUrls.get(b.id);
-        if (old) URL.revokeObjectURL(old);
-        coverUrls.set(b.id, URL.createObjectURL(blob));
+        if (old) { URL.revokeObjectURL(old); coverUrls.delete(b.id); }
+        coverIds.add(b.id);
         coverSeen[b.id] = b.coverStamp;
         changed = true;
       } else if (coverSeen[b.id]) {
-        coverDel(b.id);
-        const old = coverUrls.get(b.id);
-        if (old) { URL.revokeObjectURL(old); coverUrls.delete(b.id); }
+        dropCover(b.id);
         delete coverSeen[b.id];
         changed = true;
       }
@@ -2259,25 +2795,25 @@
 
   /** A cover picture changed on this PC: record it on the book and share the picture. */
   function stampCover(id, thumb) {
-    const idx = books.findIndex((b) => b.id === id);
+    const idx = bookIndex(id);
     if (idx < 0) return;
     const stamp = thumb ? new Date().toISOString() : "";
     books[idx] = L.normalizeBook({ coverStamp: stamp }, books[idx]);
     if (stamp) coverSeen[id] = stamp; else delete coverSeen[id];
     saveCoverSeen();
     if (sync.enabled) {
-      const job = thumb ? thumb.arrayBuffer().then((buf) => desktop.syncWriteCover(id, new Uint8Array(buf))) : desktop.syncDeleteCover(id);
+      const job = thumb ? coverBytesOf(thumb).then((bytes) => desktop.syncWriteCover(id, bytes)) : desktop.syncDeleteCover(id);
       job.catch(() => {});
     }
   }
   /** When sync is turned on: share every cover picture this PC has (covers made earlier weren't uploaded). */
   async function pushAllCovers() {
     for (const b of books.slice()) {
-      if (!coverUrls.has(b.id) || b.hideCover) continue;
-      const blob = await idbRequest("readonly", (st) => st.get(b.id), "covers").catch(() => null);
+      if (!coverIds.has(b.id) || b.hideCover) continue;
+      const blob = coverWaiting.get(b.id) || await idbRequest("readonly", (st) => st.get(b.id), "covers").catch(() => null);
       if (!blob) continue;
       if (!b.coverStamp) stampCover(b.id, blob); // stamps the book and uploads
-      else await desktop.syncWriteCover(b.id, new Uint8Array(await blob.arrayBuffer())).catch(() => {});
+      else await desktop.syncWriteCover(b.id, await coverBytesOf(blob)).catch(() => {});
     }
     saveLocal();
   }
@@ -2584,9 +3120,9 @@
   function aiScopes() {
     const visible = L.filterBooks(books, currentFilters());
     const scopes = [];
-    const picked = (aiPreset.ids || []).filter((id) => books.some((b) => b.id === id));
+    const picked = (aiPreset.ids || []).filter((id) => hasBook(id));
     if (picked.length) {
-      const one = picked.length === 1 && books.find((b) => b.id === picked[0]);
+      const one = picked.length === 1 && bookById(picked[0]);
       scopes.push({ id: "picked", label: one ? `“${one.title}”` : `The ${picked.length} chosen books`, ids: picked });
     }
     scopes.push({ id: "nogenre", label: "Books without a genre", ids: books.filter((b) => !b.genre).map((b) => b.id) });
@@ -2643,7 +3179,7 @@
     renderAiProgress();
     for (let i = 0; i < run.ids.length; i += AI_BATCH) {
       if (run.cancelled) break;
-      const chunk = run.ids.slice(i, i + AI_BATCH).map((id) => books.find((b) => b.id === id)).filter(Boolean);
+      const chunk = run.ids.slice(i, i + AI_BATCH).map((id) => bookById(id)).filter(Boolean);
       const res = await desktop.aiSort({
         books: chunk.map((b) => ({ id: b.id, title: b.title, author: b.author, year: b.year, file: b.filePath ? b.filePath.split("/").pop() : "", genre: b.genre, tags: b.tags })),
         tasks, genres, allowNewGenres,
@@ -2664,7 +3200,7 @@
   function aiChanges(run) {
     const rows = [];
     for (const [id, s] of run.suggestions) {
-      const b = books.find((x) => x.id === id);
+      const b = bookById(id);
       if (!b) continue;
       const change = {};
       if (run.tasks.genre && s.genre && s.genre !== b.genre) change.genre = s.genre;
@@ -2694,12 +3230,11 @@
     const arrow = (from, to) => `${from ? `<span class="from">${esc(from)}</span> → ` : ""}<span class="to">${esc(to)}</span>`;
     body.innerHTML = errorNote + `<p class="ai-summary"><strong>${run.rows.length} book${run.rows.length === 1 ? "" : "s"}</strong> with suggestions (of ${run.done} checked). Untick anything you don't want; low-confidence suggestions start unticked.</p>` +
       run.rows.map((r, i) => {
-        const local = coverUrls.get(r.id);
-        const img = r.book.hideCover ? "" : local || r.book.cover;
+        const img = r.book.hideCover ? "" : thumbImgHtml(r.book);
         return `
         <label class="ai-row">
           <input type="checkbox" data-ai-row="${i}"${r.s.confidence === "low" ? "" : " checked"} />
-          <span class="dup-thumb" style="--hue:${hueFor(r.book.title + r.book.author)}">${img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer" data-cover />` : ""}</span>
+          <span class="dup-thumb" style="--hue:${hueFor(r.book.title + r.book.author)}">${img}</span>
           <span class="ai-change">
             <strong>${r.change.title ? arrow(r.book.title, r.change.title) : esc(r.book.title)}</strong>
             <span>${r.change.author ? arrow(r.book.author, r.change.author) : esc(r.book.author || "Unknown author")}</span>
@@ -2709,6 +3244,7 @@
           <span class="ai-conf ${r.s.confidence}">${r.s.confidence}</span>
         </label>`;
       }).join("");
+    fillCovers(body);
     foot.innerHTML = `
       <button type="button" class="btn link" data-ai-run="all">Select all</button>
       <button type="button" class="btn link" data-ai-run="none">Select none</button>
@@ -2729,7 +3265,7 @@
     const chosen = Array.from(aiDialog.querySelectorAll("[data-ai-row]:checked")).map((i) => aiRun.rows[Number(i.dataset.aiRow)]);
     const undo = [];
     for (const r of chosen) {
-      const idx = books.findIndex((b) => b.id === r.id);
+      const idx = bookIndex(r.id);
       if (idx < 0) continue;
       const cur = books[idx];
       undo.push({ id: cur.id, genre: cur.genre, tags: cur.tags.slice(), title: cur.title, author: cur.author });
@@ -2747,7 +3283,7 @@
       label: "Undo",
       run: () => {
         for (const u of undo) {
-          const i = books.findIndex((b) => b.id === u.id);
+          const i = bookIndex(u.id);
           if (i >= 0) books[i] = L.normalizeBook({ genre: u.genre, tags: u.tags, title: u.title, author: u.author }, books[i]);
         }
         save();
@@ -2800,12 +3336,11 @@
           <button type="button" class="btn link" data-dup="ignore">Not duplicates</button>
         </header>
         <div class="dup-items">${g.books.map((b, bi) => {
-          const local = coverUrls.get(b.id);
-          const img = local || b.cover;
+          const img = thumbImgHtml(b);
           const meta = [b.format ? b.format.toUpperCase() : "No file", formatSize(b.fileSize), b.year, L.statusLabel(b), b.rating ? "★".repeat(b.rating) : ""].filter(Boolean).join(" · ");
           return `
           <div class="dup-item${bi === 0 ? " best" : ""}" data-id="${esc(b.id)}">
-            <div class="dup-thumb" style="--hue:${hueFor(b.title + b.author)}">${img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer" data-cover />` : ""}</div>
+            <div class="dup-thumb" style="--hue:${hueFor(b.title + b.author)}">${img}</div>
             <div class="dup-info">
               <strong>${esc(b.title)}</strong>
               <span>${esc(b.author || "Unknown author")}</span>
@@ -2820,6 +3355,7 @@
           </div>`;
         }).join("")}</div>
       </section>`).join("");
+    fillCovers(body);
   }
 
   /** Remove the given copies (optionally sending their files to the Recycle Bin), merging their data into `keeperId`. */
@@ -2832,7 +3368,7 @@
       withFiles.map((b) => "• " + b.filePath).join("\n") + "\n\nYou can restore them from the Recycle Bin if needed. Note: network drives often have no Recycle Bin, so files there may be deleted permanently.")) return;
     const backup = books.slice();
     if (keeperId) {
-      const idx = books.findIndex((b) => b.id === keeperId);
+      const idx = bookIndex(keeperId);
       if (idx >= 0) books[idx] = L.mergeDuplicateInto(books[idx], removing);
     }
     books = books.filter((b) => !removeIds.includes(b.id));
@@ -2961,7 +3497,7 @@
     appliedCandidate = true;
     if (c.cover) {
       clearPendingCover();
-      const book = editingId ? books.find((b) => b.id === editingId) : null;
+      const book = editingId ? bookById(editingId) : null;
       if (book && book.customCover) pendingCover = { kind: "url" };
     }
     refreshCoverPreview();
@@ -3021,10 +3557,17 @@
 
   // ---------- Events ----------
   function bind() {
+    $("#btn-more-books").addEventListener("click", showMoreBooks);
+    if (typeof IntersectionObserver === "function") {
+      // Scrolling near the end of the cards draws the next page.
+      new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) showMoreBooks(); }, { rootMargin: "1200px 0px" })
+        .observe($("#more-books"));
+    }
     let searchTimer;
     $("#search").addEventListener("input", (e) => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => { query = e.target.value; renderBooks(); }, 120);
+      // Big libraries wait for a pause in typing (each search goes through every book).
+      searchTimer = setTimeout(() => { query = e.target.value; renderBooks(); }, books.length > 20000 ? 300 : 120);
     });
     $("#btn-add").addEventListener("click", () => openDialog(null));
     $("#btn-folders").addEventListener("click", pickFolder);
@@ -3045,20 +3588,20 @@
       const chip = e.target.closest("[data-read]");
       if (chip) {
         e.stopPropagation();
-        const b = books.find((x) => x.id === chip.dataset.read);
+        const b = bookById(chip.dataset.read);
         if (b) openBook(b);
         return;
       }
       // A single click just selects the book; double-click (or Enter, or a tap) opens Edit book.
       const card = e.target.closest(".book");
-      if (card && (e.detail === 0 || e.pointerType === "touch")) openDialog(books.find((b) => b.id === card.dataset.id));
+      if (card && (e.detail === 0 || e.pointerType === "touch")) openDialog(bookById(card.dataset.id));
     });
     $("#books").addEventListener("dblclick", (e) => {
       if (e.target.closest("[data-read], [data-fav]")) return; // double-clicking the 📖/🎧 or ♡ icon
       const card = e.target.closest(".book");
       if (!card) return;
       e.preventDefault();
-      openDialog(books.find((b) => b.id === card.dataset.id));
+      openDialog(bookById(card.dataset.id));
     });
     $("#status-tabs").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-status]");
@@ -3125,7 +3668,7 @@
     });
     $("#btn-lookup").addEventListener("click", lookupIsbn);
     $("#btn-name-title").addEventListener("click", () => {
-      const b = books.find((x) => x.id === editingId);
+      const b = bookById(editingId);
       const n = b && S.titleFromName(bookPaths(b));
       if (!n || !n.title) {
         $("#lookup-status").textContent = "The file name doesn't give a title.";
@@ -3148,29 +3691,29 @@
       if (c) applyCandidate(candidateResults[Number(c.dataset.cand)]);
     });
     $("#btn-show-file").addEventListener("click", async () => {
-      const b = books.find((x) => x.id === editingId);
+      const b = bookById(editingId);
       const loc = b && desktopLocation(b);
       if (loc) { const err = await desktop.showInFolder(loc.root, loc.relPath); if (err) toast(err); }
     });
     $("#btn-download").addEventListener("click", () => {
-      const b = books.find((x) => x.id === editingId);
+      const b = bookById(editingId);
       if (!b) return;
       if (localCopy(b)) { const c = localCopy(b); desktop.showInFolder(c.root, c.relPath); return; }
       dialog.close();
       downloadBook(b);
     });
     $("#btn-read").addEventListener("click", () => {
-      const b = books.find((x) => x.id === editingId);
+      const b = bookById(editingId);
       if (b) readBook(b);
     });
     $("#btn-open-file").addEventListener("click", () => {
-      const b = books.find((x) => x.id === editingId);
+      const b = bookById(editingId);
       if (b) openBookFile(b);
     });
     form.elements.isbn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); lookupIsbn(); } });
     form.elements.title.addEventListener("input", (e) => e.target.classList.remove("invalid"));
     $("#btn-delete").addEventListener("click", () => {
-      const b = books.find((x) => x.id === editingId);
+      const b = bookById(editingId);
       if (b && confirm(`Delete “${b.title}”?`)) { dialog.close(); deleteBook(b.id); }
     });
 
@@ -3183,7 +3726,17 @@
     });
 
     // Keep multiple tabs in sync.
-    window.addEventListener("storage", (e) => { if (e.key === STORAGE_KEY) { books = load(); folders = loadFolders(); render(); } });
+    if (libraryChannel) libraryChannel.onmessage = (e) => { if (e.data && e.data.from !== tabId && e.data.type === "saved") reloadLibrary(); };
+    window.addEventListener("storage", (e) => {
+      if (e.key === STORAGE_KEY && storeMode === "local") { const d = readLocalLibrary() || {}; books = cleanBooks(d.books); folders = cleanFolders(d.folders); render(); }
+    });
+    // What changed since the last save (the last half second, or the last few seconds of adding
+    // books) is written before the window closes; only changed books are written, so this is quick.
+    window.addEventListener("pagehide", () => {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      saveLocal(); // books and their new covers, in one transaction
+    });
   }
 
   // Remove cover images that fail to load so the generated cover shows instead.
@@ -3221,6 +3774,10 @@
     });
     window.BookReader.onProgressChange(() => scheduleSync(5000));
     window.addEventListener("focus", () => pollSync());
+  }
+  /** Cloud sync starts once the library is loaded (merging into a library that isn't there yet would lose it). */
+  function startSync() {
+    if (!desktop) return;
     desktop.syncConfig().then((cfg) => {
       syncCfg = cfg;
       if (cfg.folder) {
@@ -3234,12 +3791,15 @@
     }).catch(() => {});
   }
 
-  if (repairedOnLoad) saveLocal();
   applyTheme();
   bindContextMenu();
   bindCoverEditor();
   bind();
-  render();
+  render(); // "Loading your library…"
   syncMenu();
-  loadCoverCache();
+  libraryReady = loadLibrary().then(() => {
+    render();
+    loadCoverCache();
+    startSync();
+  });
 })();
