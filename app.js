@@ -1691,7 +1691,7 @@
   async function* walkSource(src) {
     if (src.kind === "desktop") {
       for (const f of await desktop.scanFolder(src.root)) {
-        yield { relPath: f.relPath, image: !!f.image, getFile: async () => new DesktopFile(src.root, f.relPath, f.size) };
+        yield { relPath: f.relPath, image: !!f.image, size: f.size, getFile: async () => new DesktopFile(src.root, f.relPath, f.size) };
       }
       return;
     }
@@ -1773,7 +1773,12 @@
       }
       if (!(await folderReach.get(root))) return null;
       const loc = desktopLocation(book);
-      return loc ? (await desktop.fileSize(loc.root, loc.relPath).catch(() => null)) != null : null;
+      if (!loc) return null;
+      if (desktop.filesExist) {
+        const [there] = await desktop.filesExist(loc.root, [loc.relPath]).catch(() => [null]);
+        return there === true || there === false ? there : null;
+      }
+      return (await desktop.fileSize(loc.root, loc.relPath).catch(() => null)) != null;
     }
     try {
       const handle = await handleGet(book.folderId);
@@ -1911,7 +1916,98 @@
     return parts;
   }
 
-  async function importSources(sources, { skipped = [] } = {}) {
+  // ---------- Books whose files are gone (rescans) ----------
+  /**
+   * Of these files of a rescanned folder (library paths, "Folder/…"): true = there, false = gone
+   * for sure, null = can't tell right now. Only a definite false ever removes a book, so a drive,
+   * folder or file that can't be read at the moment keeps its books.
+   */
+  async function filesState(src, folder, paths) {
+    const prefix = folder.name + "/";
+    const state = new Map();
+    const inside = paths.filter((p) => p.startsWith(prefix));
+    if (src.kind === "desktop" && desktop && desktop.filesExist) {
+      for (let i = 0; i < inside.length; i += 2000) {
+        const part = inside.slice(i, i + 2000);
+        const res = await desktop.filesExist(src.root, part.map((p) => p.slice(prefix.length))).catch(() => []);
+        part.forEach((p, j) => state.set(p, res[j] === true || res[j] === false ? res[j] : null));
+      }
+    } else if (src.kind === "handle") {
+      await eachLimit(inside, 8, async (p) => {
+        try { await fileInHandle(src.handle, p.slice(prefix.length).split("/")); state.set(p, true); }
+        catch (err) { state.set(p, err && err.name === "NotFoundError" ? false : null); }
+      });
+    }
+    return state;
+  }
+  /**
+   * After a rescan: the books of the rescanned folders whose files are gone (deleted, or moved out
+   * of your folders) leave the library; an audiobook missing only some of its tracks keeps the rest.
+   * Files the scan didn't see are each checked again on their own before anything is removed.
+   * Only "Rescan all folders" does this, after every folder was scanned, so a book whose file moved
+   * to another of your folders has already followed it. Returns what was done, with an undo, or null.
+   */
+  async function removeGoneBooks(scanned, job) {
+    const gone = [];
+    for (const { folder, src, seen, sizes } of scanned) {
+      const candidates = [];
+      for (const b of books) {
+        if (b.folderId !== folder.id || !b.filePath) continue;
+        const unseen = bookPaths(b).filter((p) => !seen.has(p));
+        if (unseen.length) candidates.push({ book: b, unseen });
+      }
+      if (!candidates.length || job.cancelled) continue;
+      showProgress(`Checking “${folder.name}” for books whose files are gone…`, null);
+      const state = await filesState(src, folder, candidates.flatMap((c) => c.unseen));
+      for (const c of candidates) {
+        const missing = c.unseen.filter((p) => state.get(p) === false);
+        if (missing.length) gone.push({ book: c.book, missing, sizes });
+      }
+    }
+    if (!gone.length || job.cancelled) return null;
+    const whole = gone.filter((g) => g.missing.length >= bookPaths(g.book).length);
+    const partly = gone.filter((g) => g.missing.length < bookPaths(g.book).length);
+    // Many books at once, or every book of a folder: ask first (a drive that's only half there, the wrong disk…).
+    const inFolder = (id) => books.filter((b) => b.folderId === id && b.filePath).length;
+    const emptied = scanned.some(({ folder }) => {
+      const n = whole.filter((g) => g.book.folderId === folder.id).length;
+      return n >= 5 && n === inFolder(folder.id);
+    });
+    if (whole.length > 50 || emptied) {
+      const n = whole.length, one = n === 1;
+      hideProgress();
+      if (!confirm(`${n.toLocaleString()} book${one ? "'s file is" : "s' files are"} no longer in your folders (deleted, or moved out of them).\n\n` +
+        `Remove ${one ? "it" : "them"} from your library? Ratings, notes and reading positions of ${one ? "this book" : "these books"} go too.\n\n` +
+        `OK = remove ${one ? "it" : "them"} (you can Undo right after)\nCancel = keep ${one ? "it" : "them"}`)) {
+        return { removed: 0, trimmed: 0, kept: n, undo: null };
+      }
+    }
+    const backup = books;
+    const removeIds = new Set(whole.map((g) => g.book.id));
+    const trims = new Map(partly.map((g) => [g.book.id, g]));
+    books = books.filter((b) => !removeIds.has(b.id)).map((b) => {
+      const g = trims.get(b.id);
+      if (!g) return b;
+      // An audiobook missing some tracks: keep the ones still there.
+      const missing = new Set(g.missing);
+      const tracks = b.tracks.filter((t) => !missing.has(t.path));
+      const sizes = tracks.map((t) => g.sizes.get(t.path));
+      const patch = { tracks, filePath: tracks[0].path };
+      if (tracks.every((t) => t.duration)) patch.duration = Math.round(tracks.reduce((a, t) => a + t.duration, 0));
+      if (sizes.every((x) => typeof x === "number")) patch.fileSize = sizes.reduce((a, x) => a + x, 0);
+      return L.normalizeBook(patch, b);
+    });
+    if (removeIds.has(window.AudioPlayer.currentBookId())) window.AudioPlayer.close();
+    cleanupRemoved(Array.from(removeIds));
+    return {
+      removed: removeIds.size,
+      trimmed: trims.size,
+      kept: 0,
+      undo: () => { books = backup; save(); render(); },
+    };
+  }
+
+  async function importSources(sources, { skipped = [], removeMissing = false } = {}) {
     const job = (currentJob = { cancelled: false });
     const newIds = [];
     let added = 0, linked = 0, already = 0, moved = 0;
@@ -1920,6 +2016,8 @@
     const ix = importIndex();
     folderReach.clear();
     importing = true;
+    const scanned = []; // folders read completely: { folder, src, seen: paths found, sizes }
+    let gone = null;
     // Saved every few seconds (only the new books are written) and redrawn now and then meanwhile.
     let lastSave = performance.now();
     const onAdded = () => {
@@ -1935,6 +2033,7 @@
         // Audio files are collected first: the tracks of one audiobook become one book. DjVu files
         // wait too: a book kept as one file per page ("indirect") must not become a book per page.
         const ebookItems = [], audioItems = [], imageItems = [], djvuItems = [];
+        const seen = new Set(), sizes = new Map();
         let done = 0, total = 0, lastShown = 0;
         const progress = (force) => {
           if (!force && performance.now() - lastShown < 200) return;
@@ -2010,6 +2109,8 @@
           for await (const item of walkSource(src)) {
             if (job.cancelled) break;
             if (item.image) { if (imageItems.length < 20000) imageItems.push(item); continue; }
+            seen.add(folder.name + "/" + item.relPath);
+            if (typeof item.size === "number") sizes.set(folder.name + "/" + item.relPath, item.size);
             if (S.isAudioFile(item.relPath)) { audioItems.push(item); continue; }
             if (/\.djvu?$/i.test(item.relPath)) djvuItems.push(item); else ebookItems.push(item);
           }
@@ -2032,8 +2133,12 @@
           unreachable.push(folder.name); // e.g. a network drive that's offline: carry on with the other folders
           continue;
         }
+        if (!job.cancelled) scanned.push({ folder, src, seen, sizes });
         folder.lastScanAt = new Date().toISOString();
       }
+      // Rescans: books whose files are gone leave the library (after every folder was scanned,
+      // so books whose files moved between your folders have followed them first).
+      if (removeMissing && scanned.length && !job.cancelled) gone = await removeGoneBooks(scanned, job);
     } finally {
       importing = false;
     }
@@ -2046,8 +2151,11 @@
     if (moved) parts.push(`${moved} moved book${moved === 1 ? "" : "s"} found at ${moved === 1 ? "its" : "their"} new place`);
     if (linked) parts.push(`${linked} linked to or added to books already in your library`);
     if (already) parts.push(`${already.toLocaleString()} already imported`);
+    if (gone && gone.removed) parts.push(`${gone.removed.toLocaleString()} removed because ${gone.removed === 1 ? "its file is" : "their files are"} gone`);
+    if (gone && gone.trimmed) parts.push(`${gone.trimmed} audiobook${gone.trimmed === 1 ? "" : "s"} had missing tracks taken out`);
+    if (gone && gone.kept) parts.push(`${gone.kept.toLocaleString()} book${gone.kept === 1 ? "" : "s"} whose files are gone kept`);
     if (unreachable.length) parts.push(`couldn't reach ${unreachable.map((n) => `“${n}”`).join(", ")}`);
-    toast(parts.join(", ") + ".");
+    toast(parts.join(", ") + ".", gone && gone.undo ? { label: "Undo", run: gone.undo } : null);
     currentJob = null;
     if (newIds.length && prefs.autoLookup && !job.cancelled) await runLookups(newIds);
     else { clearPending(newIds); hideProgress(); }
@@ -2344,7 +2452,7 @@
       if (handle && (await ensurePermission(handle))) sources.push({ kind: "handle", handle, name: f.name });
       else skipped.push(f.name);
     }
-    if (sources.length) enqueueImport(sources, { skipped }); // the summary at the end names any skipped folders
+    if (sources.length) enqueueImport(sources, { skipped, removeMissing: true }); // the summary at the end names any skipped folders
     else toast(`Couldn't reach ${skipped.map((n) => `“${n}”`).join(", ")} right now.${desktop ? "" : " Re-add it with 📁 Add folders."}`, desktop ? { label: "Folders", run: () => openSettings("folders") } : null);
   }
 

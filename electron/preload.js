@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld("desktop", {
   showInFolder: (root, relPath) => ipcRenderer.invoke("show-in-folder", root, relPath),
   forgetFolder: (root) => ipcRenderer.invoke("forget-folder", root),
   fileSize: (root, relPath) => ipcRenderer.invoke("file-size", root, relPath),
+  // Which of these files are there (true), gone (false) or can't be checked now (null).
+  filesExist: (root, relPaths) => ipcRenderer.invoke("files-exist", root, relPaths),
   // A bookmedia:// URL that streams an audio file (with seeking) to the audiobook player.
   mediaUrl: (root, relPath) => ipcRenderer.invoke("media-url", root, relPath),
   openDataFolder: () => ipcRenderer.invoke("open-data-folder"),
