@@ -295,6 +295,24 @@ function registerIpc() {
   ipcMain.handle("file-size", async (_e, root, relPath) => {
     try { return (await fs.stat(resolveInside(root, relPath))).size; } catch { return null; }
   });
+  // For each file: true = it's there, false = it's gone for sure, null = can't tell right now (the
+  // folder or drive can't be read, no permission…). Rescans remove a book only on a definite false.
+  ipcMain.handle("files-exist", async (_e, root, relPaths) => {
+    if (!Array.isArray(relPaths)) throw new Error("Bad paths");
+    const out = new Array(relPaths.length).fill(null);
+    if (typeof root !== "string" || !allowedRoots.has(keyOf(root))) return out;
+    const rootOk = await fs.stat(path.resolve(root)).then((st) => st.isDirectory()).catch(() => false);
+    if (!rootOk) return out;
+    for (let i = 0; i < relPaths.length; i += 32) {
+      await Promise.all(relPaths.slice(i, i + 32).map(async (rel, j) => {
+        let full;
+        try { full = resolveInside(root, rel); } catch { return; }
+        try { out[i + j] = (await fs.stat(full)).isFile(); }
+        catch (err) { out[i + j] = err && (err.code === "ENOENT" || err.code === "ENOTDIR") ? false : null; }
+      }));
+    }
+    return out;
+  });
 
   // Duplicates: the user can send a copy's file to the Recycle Bin (recoverable), never delete it outright.
   ipcMain.handle("trash-file", async (_e, root, relPath) => {
